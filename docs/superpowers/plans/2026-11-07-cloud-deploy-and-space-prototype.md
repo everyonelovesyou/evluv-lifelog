@@ -161,7 +161,7 @@ comment on column public.records.recorded_at is
     limit 1;
 ```
 
-- [ ] **Step 2: 制約名が実在するか確認する**
+- [x] **Step 2: 制約名が実在するか確認する** (2026-12-05、本番適用後に Task 3 Step 5 の列挙結果で想定どおりの名前を確認)
 
 本番プロジェクトは空で、`link` の時点では対象テーブル自体が存在しないため、本番では事前確認できない。事前確認は次のどちらかで行う。
 - 静的確認: init マイグレーションのインライン参照は PostgreSQL のデフォルト命名 (`<テーブル名>_<カラム名>_fkey`) で制約が作られるため、想定名は SQL から確定できる。
@@ -205,7 +205,7 @@ Expected: 想定した3つの制約名が含まれ、`delete_rule` がすべて 
 - `recorded_at` はユーザーが保存操作を行った時刻 (daily 項目の再保存で更新される) であり、出来事の発生時刻ではない。発生時刻が必要になった場合は `occurred_at` を別途追加する
 ```
 
-- [ ] **Step 5: 型チェックと lint**
+- [x] **Step 5: 型チェックと lint** (2026-12-05、型の再生成コミット `f906cec` 取り込み後に実施。`npm run build` と `npm run lint` がともに終了コード0、エラーなし)
 
 ```bash
 npm run build && npm run lint
@@ -249,7 +249,7 @@ supabase.com にサインインし、New project で作成する。設定値:
 - Region: Northeast Asia (Tokyo)
 - プラン: Free
 
-- [ ] **Step 2: メール確認の設定を確認する**
+- [x] **Step 2: メール確認の設定を確認する** (2026-12-05、Task 4 Step 1 で Auto Confirm User にチェックを入れて作成)
 
 Authentication の設定で、実アカウント作成時にメール確認を挟まない運用にする (Confirm email をオフにするか、Step 1 のアカウントはダッシュボードから直接作成する。Task 4 で実施)。
 
@@ -448,11 +448,20 @@ Expected: 先に検証ジョブが空のローカル DB への全マイグレー
 - `Push migrations` のログに `Warning: failed to cache migrations catalog` と証明書ファイル (`pgdelta-target-ca.crt`) が見つからない旨のエラー文が出るが、CLI が比較用情報のキャッシュに失敗しただけで、適用は `Finished supabase db push.` で完了している。対応不要
 - 1回目・2回目とも、本番適用の前で止まったため本番 DB には何も適用されていない
 
-- [ ] **Step 5: 本番の外部キー設定を確認する (冬月さんの作業)**
+- [x] **Step 5: 本番の外部キー設定を確認する (冬月さんの作業)**
 
 ダッシュボードの SQL エディタで Task 1 Step 2 と同じ列挙クエリを実行する。
 
 Expected: `record_fields.item_id`、`records.item_id`、`record_values.field_id` の `delete_rule` が `NO ACTION` になっている。`record_values.record_id` は `CASCADE` のまま。
+
+実施記録 (2026-12-05): 期待どおり。制約名も PostgreSQL のデフォルト命名どおりだった。
+
+| table_name | column_name | constraint_name | foreign_table_name | delete_rule |
+|---|---|---|---|---|
+| record_values | record_id | record_values_record_id_fkey | records | CASCADE |
+| record_fields | item_id | record_fields_item_id_fkey | record_items | NO ACTION |
+| records | item_id | records_item_id_fkey | record_items | NO ACTION |
+| record_values | field_id | record_values_field_id_fkey | record_fields | NO ACTION |
 
 ---
 
@@ -464,11 +473,13 @@ Expected: `record_fields.item_id`、`records.item_id`、`record_values.field_id`
 - Consumes: Task 3 の適用済みプロジェクト (初期項目作成トリガーを含む)。
 - Produces: 冬月さんの実アカウントと、初期3項目 (外出 / 純アルコール量 / 歯磨き)。
 
-- [ ] **Step 1: ダッシュボードからユーザーを作成する**
+- [x] **Step 1: ダッシュボードからユーザーを作成する**
 
 Authentication → Users → Add user で冬月さんのメールアドレスとパスワードで作成する (メール確認を挟まない作成方法を選ぶ)。
 
-- [ ] **Step 2: 初期項目が作られていることを SQL で確認する**
+画面での操作順: Add user → Create new user を選び、メールアドレスとパスワードを入れ、Auto Confirm User にチェックが入っていることを確かめて Create user を押す。
+
+- [x] **Step 2: 初期項目が作られていることを SQL で確認する**
 
 SQL エディタで実行する。
 
@@ -481,6 +492,15 @@ order by i.sort_order, f.sort_order;
 ```
 
 Expected: 外出 (done=boolean / note=text)、純アルコール量 (amount=number、sum、g)、歯磨き (score=score、点) の行が返り、`is_active` はすべて true。
+
+実施記録 (2026-12-05): 期待どおり。
+
+| item_key | name | frequency | field_key | value_type | history_aggregation | unit | is_active |
+|---|---|---|---|---|---|---|---|
+| outing | 外出 | daily | done | boolean | none | null | true |
+| outing | 外出 | daily | note | text | none | null | true |
+| alcohol | 純アルコール量 | multiple | amount | number | sum | g | true |
+| toothbrushing | 歯磨き | multiple | score | score | none | 点 | true |
 
 ---
 
