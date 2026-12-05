@@ -58,7 +58,7 @@
 - Produces: `record_fields.is_active boolean not null default true`。入力用取得 (`fetchActiveItemsWithFields`) は `is_active = true` のフィールドだけを返す。履歴 RPC (`get_record_history`) は変更せず、無効フィールドの過去値も返す。
 - Consumes: 既存の制約名は PostgreSQL のデフォルト命名 (`record_fields_item_id_fkey`、`records_item_id_fkey`、`record_values_field_id_fkey`)。実行前に Step 2 で実名を確認する。
 
-- [ ] **Step 1: マイグレーションファイルを作る**
+- [x] **Step 1: マイグレーションファイルを作る**
 
 ```bash
 npm run db:migration -- protect_history_from_definition_delete
@@ -183,7 +183,7 @@ where tc.constraint_type = 'FOREIGN KEY'
 
 Expected: 想定した3つの制約名が含まれ、`delete_rule` がすべて `CASCADE`。異なる名前があった場合は、マイグレーション側の名前を実名に合わせて直す。本番での確認は Task 3 の適用後に移す (Task 3 Step 6)。
 
-- [ ] **Step 3: 入力用取得で無効フィールドを除外する**
+- [x] **Step 3: 入力用取得で無効フィールドを除外する**
 
 `src/features/records/api.ts` の `fetchActiveItemsWithFields` のクエリに、埋め込み側のフィルタを1行追加する。
 
@@ -197,7 +197,7 @@ Expected: 想定した3つの制約名が含まれ、`delete_rule` がすべて 
     .order("sort_order", { referencedTable: "record_fields" });
 ```
 
-- [ ] **Step 4: README に `recorded_at` の意味を追記する**
+- [x] **Step 4: README に `recorded_at` の意味を追記する**
 
 `README.md` の「データモデル概要」にある `records.recorded_on` と `recorded_at` の説明行に、次の趣旨を1行追加する。
 
@@ -213,7 +213,7 @@ npm run build && npm run lint
 
 Expected: 型エラー・lint エラーなし (`is_active` の型は Step 6 の再生成後に揃う。再生成までは `record_fields` の行型に `is_active` が無くても、埋め込みフィルタは文字列指定のため型エラーにはならない)。
 
-- [ ] **Step 6: 型を再生成する (Task 3 の GitHub Actions ワークフローが実施)**
+- [x] **Step 6: 型を再生成する (Task 3 の GitHub Actions ワークフローが実施)**
 
 ワークフローが `db push` の直後に次を実行して検証し、差分があれば `src/types/database.ts` をコミットして戻す。
 
@@ -223,7 +223,7 @@ supabase gen types typescript --linked > src/types/database.ts
 
 Expected: `record_fields` の Row / Insert / Update に `is_active: boolean` が含まれる。ワークフロー内の `npm run build` が通る。
 
-- [ ] **Step 7: コミット (エージェントが実施)**
+- [x] **Step 7: コミット (エージェントが実施)**
 
 ```bash
 git add supabase/migrations/ src/features/records/api.ts README.md
@@ -242,7 +242,7 @@ git commit -m "feat: フィールド無効化と定義削除からの履歴保�
 - Produces: プロジェクトの `Project ref` と API URL (`https://<ref>.supabase.co`)、anon key。後続タスクとスペース試作がこれを使う。
 - 注意: DB パスワードとアクセストークンはチャットに貼らない。CLI 実行用の認証情報は GitHub Secrets に登録する (Task 3)。
 
-- [ ] **Step 1: プロジェクトを作成する**
+- [x] **Step 1: プロジェクトを作成する**
 
 supabase.com にサインインし、New project で作成する。設定値:
 - Name: `evluv-lifelog` (任意)
@@ -253,7 +253,7 @@ supabase.com にサインインし、New project で作成する。設定値:
 
 Authentication の設定で、実アカウント作成時にメール確認を挟まない運用にする (Confirm email をオフにするか、Step 1 のアカウントはダッシュボードから直接作成する。Task 4 で実施)。
 
-- [ ] **Step 3: Project ref をエージェントへ共有する**
+- [x] **Step 3: Project ref をエージェントへ共有する**
 
 Project ref と API URL だけを共有する (anon key はプロジェクトの API 設定画面で後から参照できるため、この時点では Project ref のみでよい)。
 
@@ -269,17 +269,37 @@ Project ref と API URL だけを共有する (anon key はプロジェクトの
 - Produces: 本番 DB に全マイグレーションが適用済みの状態と、本番スキーマから再生成された `src/types/database.ts` のコミット。これが設計レビュー P1 の「空の環境へ全マイグレーションを順に適用できる」「本番へ `db push` できる」の確認を兼ねる。
 - 認証情報の扱い: アクセストークンと DB パスワードは GitHub Secrets にのみ置く。エージェントは値を受け取らず、ワークフローの実行ログで結果だけを確認する。
 
-- [ ] **Step 1: GitHub Secrets を登録する (冬月さんの作業)**
+- [x] **Step 1: GitHub Secrets を登録する (冬月さんの作業)**
 
 リポジトリの Settings → Secrets and variables → Actions で、次を New repository secret として登録する。
 - `SUPABASE_ACCESS_TOKEN`: Supabase の Account → Access Tokens で発行したアクセストークン
 - `SUPABASE_DB_PASSWORD`: プロジェクト作成時に決めた DB パスワード
 
-- [ ] **Step 2: ワークフローファイルを作成する (エージェントがコミット)**
+アクセストークンは、対象と権限を絞った scoped token として発行する (2026-12-05 の実行で確認した設定)。
+
+- 対象: このプロジェクト1つだけ
+- 有効期限: 最長1年。期限が切れるとワークフローが止まるため、期限の日付を控えておく
+- 権限 (この5つだけを付ける)
+
+  | グループ | 権限 | レベル | 使う場面 |
+  |---|---|---|---|
+  | Project | Project settings | Read only | `supabase link` (公式ドキュメントに明記) |
+  | Application services | API keys | Read only | `supabase link` (公式ドキュメントに明記) |
+  | Application services | API key secrets | Read only | `supabase link` (公式ドキュメントに明記) |
+  | Database | Connection pooling | Read only | `supabase link` が IPv4 用の接続先 (pooler) を取得する |
+  | Database | Database | Read only | `supabase gen types` (型の再生成) |
+
+- Connection pooling は公式ドキュメントの link の説明に載っていないが、必須。GitHub Actions のランナーは IPv4 でしか外へ出られず、無料プランの DB 直結の入口は IPv6 のみのため、CLI は link のときに pooler の接続先を取得して保存する。この権限がないと link は `Finished supabase link.` と成功を表示したまま接続先を保存せず、次の `supabase migration list --linked` が `IPv6 is not supported on your current network` で失敗する (2026-12-05 の2回目の実行で発生し、この権限を加えたトークンに作り直して解消)。
+- Migrations の権限は不要。`migration list` と `db push` は DB パスワードで接続するため、トークンの権限に縛られない (2026-12-05、Migrations なしのトークンで成功を確認)。
+- scoped token は発行後に権限を変えられない。権限を足すときはトークンを作り直し、Secret を差し替えて、古いトークンを削除する。
+
+- [x] **Step 2: ワークフローファイルを作成する (エージェントがコミット)**
 
 `.github/workflows/supabase-deploy.yml` を次の内容で作成する。`db push` の後に型を再生成してビルド検証し、差分があればコミットして戻す。型コミットは `supabase/migrations/**` を変更しないため、このワークフローは再実行されない。
 
 本番適用の前に、検証ジョブ (`verify-empty-db`) が GitHub のランナー上でローカル Supabase を起動し、空の DB へ全マイグレーションを適用できることを確認する。本番適用ジョブ (`deploy`) は `needs` で検証ジョブに依存し、検証が成功したときだけ実行される。検証ジョブは本番の認証情報を使わない。
+
+Supabase CLI の版 (`supabase/setup-cli` の `version`) は、`supabase/config.toml` を作った手元の CLI と揃える。当初は 2.58.5 を指定していたが、`config.toml` は手元の 2.109.1 (Homebrew) が作ったもので、古い CLI が知らない項目 (`db.health_timeout`、`storage.analytics` など) を含む。そのため 2.58.5 では `supabase start` が `failed to parse config ... has invalid keys` で失敗した (2026-12-05 の1回目の実行)。2.109.1 に揃えて解消した (コミット `e7e635f`)。手元の CLI を上げたときは、ワークフローの版も合わせて上げる。
 
 運用ルール (2026-11-07 に冬月さんが定めた条件):
 - 本番適用は `concurrency` で直列化し、並行実行しない。
@@ -316,7 +336,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
         with:
-          version: 2.58.5
+          version: 2.109.1
       - name: Start local Supabase
         run: supabase start
       - name: Apply all migrations to the empty local DB
@@ -333,7 +353,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
         with:
-          version: 2.58.5
+          version: 2.109.1
       - name: Link project
         run: supabase link --project-ref "$PROJECT_REF" -p "$SUPABASE_DB_PASSWORD"
       - name: Migrations before push
@@ -397,15 +417,36 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 ```
 
-- [ ] **Step 3: ワークフローを main にも配置する (初回のみ)**
+- [x] **Step 3: ワークフローを main にも配置する (初回のみ)**
 
 `workflow_dispatch` は、ワークフローファイルがデフォルトブランチ (main) に存在しないと実行できない。初回実行の前に、develop → main の PR を作成してマージし、ワークフローファイルを main にも配置する (マージにより main は develop と一致する)。ジョブには `github.ref == 'refs/heads/develop'` の条件があるため、手動実行では必ず develop を選ぶこと (develop 以外ではジョブが実行されない)。この手順は初回のみで、以後は不要。
 
-- [ ] **Step 4: 初回実行する**
+- [x] **Step 4: 初回実行する**
 
 Actions タブから `Deploy migrations to Supabase` を、ブランチに develop を選んで Run workflow で実行する (2回目以降は、マイグレーションファイルのプッシュでも自動実行される)。
 
+画面での操作順:
+1. Actions タブを開く
+2. 左の一覧から `Deploy migrations to Supabase` を押す (All workflows のままでは Run workflow の帯が出ない)
+3. 帯の右端の Run workflow を押す
+4. 開いた小窓の Use workflow from で develop を選ぶ
+5. 緑の Run workflow を押す
+
 Expected: 先に検証ジョブが空のローカル DB への全マイグレーション適用を成功させ、その後に本番適用ジョブが実行される。`Migrations before push` ではローカル3本がすべて未適用、`Push migrations` がエラーなく完了し、`Migrations after push` では3本すべてに Remote のタイムスタンプが入る。あわせて Task 1 の Step 6 (型再生成) がワークフロー内で実施され、差分があれば `chore: 本番DBから型を再生成` のコミットが develop に増える。実行サマリーには DB適用と型同期の結果が分けて表示される。
+
+実施記録 (2026-12-05):
+
+| 回 | 結果 | 止まった場所と原因 | 対処 |
+|---|---|---|---|
+| 1 | 失敗 | `verify-empty-db` の `Start local Supabase`。CLI 2.58.5 が `config.toml` の新しい項目を読めなかった | CLI を 2.109.1 に揃えた (`e7e635f`、Step 2 に記載) |
+| 2 | 失敗 | `deploy` の `Migrations before push`。`IPv6 is not supported on your current network`。トークンに Connection pooling 権限がなく、link が IPv4 用の接続先を保存しなかった | Connection pooling (Read only) を加えたトークンに作り直した (Step 1 に記載) |
+| 3 | 成功 | なし | なし |
+
+成功した3回目の結果:
+- `Migrations before push` で3本 (`20260711000000`、`20260711152433`、`20261107131505`) がすべて未適用、`Migrations after push` で3本すべてに Remote のタイムスタンプが入った
+- 型の再生成コミット `f906cec chore: 本番DBから型を再生成` が develop に増えた (`is_active` 列の追加と、新しい CLI による生成コードの書式変化)
+- `Push migrations` のログに `Warning: failed to cache migrations catalog` と証明書ファイル (`pgdelta-target-ca.crt`) が見つからない旨のエラー文が出るが、CLI が比較用情報のキャッシュに失敗しただけで、適用は `Finished supabase db push.` で完了している。対応不要
+- 1回目・2回目とも、本番適用の前で止まったため本番 DB には何も適用されていない
 
 - [ ] **Step 5: 本番の外部キー設定を確認する (冬月さんの作業)**
 
