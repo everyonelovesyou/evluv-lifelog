@@ -599,7 +599,7 @@ Expected: 3本のマイグレーションがエラーなく適用される (P1-7
 | 記録のない項目でも、フィールドが残っていれば削除できない | 409 `... "record_fields_item_id_fkey" ...` |
 | フィールド → 項目の順なら、記録のない定義は削除できる | OK (各1行削除) |
 
-- [ ] **Step 6: RLS と不正保存を確認する (本番)**
+- [x] **Step 6: RLS と不正保存を確認する (本番)**
 
 本番プロジェクトにテスト用ユーザーBを追加で作成し、ユーザーBのセッションから次を確認する (P1-6)。
 - ユーザーA (冬月さん) の項目・記録が読めないこと
@@ -621,7 +621,27 @@ Expected: 3本のマイグレーションがエラーなく適用される (P1-7
 
 削除後の残りは、削除前に発行された B のトークンで数えた (PostgREST はトークンの署名と期限だけを検証するため、行が残っていれば RLS を通って見える)。service_role はマイグレーションでテーブル権限を付与していない (権限は `authenticated` のみ) ため、service_role での取得は 403 `permission denied` になる。
 
-残り: 本番での確認。RLS はローカルと同じマイグレーションから作られるため、本番では「テスト用ユーザー B から冬月さんの項目が見えない」の1点に絞って手で確かめる。
+本番での確認は、RLS がローカルと同じマイグレーションから作られるため、「テスト用ユーザー B から冬月さんの項目が見えない」の1点に絞って手で確かめた。
+
+実施記録 (2026-12-05、本番): ダッシュボードの Authentication → Users でテストユーザー B を作成し (Auto Confirm User にチェック)、SQL Editor で確かめた。
+
+1. role `postgres` で、ユーザーごとの項目数を数えた。冬月さんと B の両方に3件あった。B の3件は、ユーザー作成トリガーによる初期3項目 (外出・純アルコール量・歯磨き) で、トリガーが本番でも動いていることもあわせて確かめられた
+2. SQL Editor の role を `authenticated` にして B を選び (B になりきって実行)、見える行を B 自身のものとそれ以外に分けて数えた
+
+```sql
+select
+  (select count(*) from public.record_items where user_id = auth.uid())  as own_items,
+  (select count(*) from public.record_items where user_id <> auth.uid()) as others_items,
+  (select count(*) from public.records      where user_id <> auth.uid()) as others_records;
+```
+
+| 列 | 期待 | 結果 |
+|---|---|---|
+| `own_items` (なりきりが効き、`auth.uid()` が B を指すことの確認) | 3 | OK |
+| `others_items` (冬月さんの項目が B から見えない) | 0 | OK |
+| `others_records` (冬月さんの記録が B から見えない) | 0 | OK |
+
+3. 確認後、role を `postgres` に戻し、Authentication → Users から B を削除した
 
 - [x] **Step 7: daily の同時保存を確認する (P1-5)**
 
