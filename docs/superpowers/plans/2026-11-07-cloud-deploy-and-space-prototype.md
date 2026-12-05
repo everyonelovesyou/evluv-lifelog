@@ -512,7 +512,7 @@ Expected: 外出 (done=boolean / note=text)、純アルコール量 (amount=numb
 - Consumes: Task 4 までの本番プロジェクト、冬月さんの PC のローカル環境。
 - Produces: 設計レビュー「初回デプロイ前のDB検証項目」のうち P1 範囲の実施結果。結果はこの計画ファイル末尾にチェックを入れて記録し、エージェントがコミットする。
 
-- [ ] **Step 1: ローカルで全マイグレーションの新規適用を確認する**
+- [x] **Step 1: ローカルで全マイグレーションの新規適用を確認する** (2026-12-05、手元の CLI 2.109.1 で `npm run db:reset` を実行し、3本とも `Applying migration ...` の後に `Finished supabase db reset on branch develop.` でエラーなく完了)
 
 ```bash
 npm run db:reset
@@ -520,12 +520,26 @@ npm run db:reset
 
 Expected: 3本のマイグレーションがエラーなく適用される (P1-7 のローカル側確認。本番側は Task 3 で確認済み)。
 
-- [ ] **Step 2: 記録保存の基本動作を確認する**
+- [x] **Step 2: 記録保存の基本動作を確認する**
 
 ローカルまたは本番で、次を確認する (設計レビューの「記録保存」節)。
 - daily 項目の初回保存と、再保存で同じ record が更新されること
 - multiple 項目を同日に複数保存できること
 - 必須フィールド不足、値型不一致、min/max 超過、文字数上限超過が拒否されること
+
+実施記録 (2026-12-05、ローカル): Python スクリプト (標準ライブラリのみ、リポジトリ外) で、ローカルのテストユーザーとして Auth と REST API (`rpc/save_record`) を直接呼んで確認した。7件すべて期待どおり。
+
+| 確認内容 | 結果 |
+|---|---|
+| daily (外出) の初回保存と再保存で、返る record id が同じ | OK |
+| 再保存で追加したメモが `record_values` に保存されている | OK |
+| multiple (純アルコール量) を同日に2件保存でき、別々の record id が返る | OK |
+| 必須フィールド不足 (`p_values` が空) | 400 `required field amount is missing` |
+| 値型不一致 (数値の欄に `value_text`) | 400 `field amount (number) requires value_number` |
+| 最小値未満 (摂取量 -1) | 400 `field amount value -1 is below minimum 0` |
+| 文字数上限超過 (メモ101文字) | 400 `field note text exceeds max length 100` |
+
+最大値超過は未確認。初期3項目に `max_value` を持つフィールドがないため。
 
 - [ ] **Step 3: 履歴の表示を確認する**
 
