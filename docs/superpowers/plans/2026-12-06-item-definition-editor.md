@@ -1,0 +1,421 @@
+# 項目定義の編集画面と P0-2 実装計画
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** DB が表せる項目の形をすべて画面から作れるようにし (項目は名前・キー・頻度で作成し、詳細画面 `/items/:id` でフィールドを1つずつ追加する)、記録済み定義の意味が変わる更新を DB で拒否する。
+
+**Architecture:** DB はトリガー2つ (`record_items` / `record_fields` の `before update`) を足すマイグレーション1本で、記録がある定義の意味変更を拒否する。フロントは入力検証と insert 値の組み立てを純粋関数に切り出して vitest で固め、Supabase への書き込みはすべて1回の insert / update で完結させる。記録画面は `buildSaveValues` の「はい / いいえ」の扱いだけを変える。
+
+**Tech Stack:** React 19 + TypeScript + Vite + react-router-dom 7 / Supabase (PostgreSQL・PostgREST・RLS) / vitest / biome / Python 標準ライブラリ (DB 検証スクリプト)
+
+**Spec:** `docs/superpowers/specs/2026-12-06-item-definition-editor-design.md`
+
+## Global Constraints
+
+- 作業ブランチは `feature/item-definition-editor` (`develop` から作成済み)。コミットはエージェントが行う。push は、そのたびにユーザーの許可を得てからエージェントが行う。
+- `develop` への取り込みは PR を経由する。PR の作成はユーザーの許可を得てから行い、マージはユーザーが行う。PR のマージで `develop` が更新されると、マイグレーションが本番へ適用される。
+- ローカル Supabase の起動・停止 (`npm run db:start` / `npm run db:stop`) と `npm run db:reset` はエージェントが行ってよい。それ以外の docker CLI の直接操作はユーザーに依頼する。
+- DB は `text + CHECK` の流儀 (enum は使わない)。関数は `set search_path = ''` を付ける。トリガー関数は `security definer` にしない。
+- テーブルの形は変えない。`src/types/database.ts` の再生成は不要。
+- 作成後に画面で変更できるのは、項目の名前と、フィールドの表示名・単位だけ。項目のキー・頻度、フィールドのキー・種類・必須・下限上限・文字数上限・集約方法の編集欄は、記録の有無にかかわらず出さない。
+- 書き込みはすべて1回の insert / update で完結させる (半端な定義を残さない)。
+- 公開リポジトリのため、コード・テスト・コメント・コミットに個人の記録項目名を書かない。例は初期3項目 (外出 `outing` / 純アルコール量 `alcohol` / 歯磨き `tooth_brushing`) か、架空の例 (「読書」`reading` など) に限る。
+- 日本語表記: 丸括弧は半角 `()`、日本語と数字の間にスペースを入れない、英字と日本語の間に半角スペース。
+- コミットメッセージの末尾に `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` を付ける。
+
+## Review Focus
+
+- 種類を数値から切り替えたとき: フォームで「数値」にして下限・単位・集約を入れた後に「テキスト」へ切り替えると、隠れた入力値が送信に残りうる。送信値では対象外の種類の設定が null / `none` になること (Task 3 のテスト `drops numeric settings when value type is text`)。
+- 0 や空白だけの入力: 下限 `"0"` は有効な値として送られ、空白だけ `"  "` は未入力 (null) として扱われること (Task 3 のテスト `keeps zero as a bound` / `treats blank bounds as null`)。
+- 値を変えない更新: 記録がある項目に、頻度を同じ値で PATCH しても拒否されないこと。画面の名前変更などで PostgREST が同値を送っても壊れないため (Task 1 の検証 `同じ頻度での更新は通る`)。
+- 記録があるフィールドの再有効化: 一度無効にしたフィールドを再び有効にできること (Task 1 の検証 `記録があるフィールドの有効/無効は切り替えられる`)。
+- 1日1回の項目で任意の「はい / いいえ」を外して保存し直す: 送信値にそのフィールドが含まれず、`save_record` によって以前の「はい」が消えること (Task 2 のテスト `omits optional boolean when unchecked`)。
+
+---
+
+## ファイル構成
+
+| ファイル | 役割 | 操作 |
+|---|---|---|
+| `supabase/migrations/<timestamp>_guard_recorded_definition_changes.sql` | 記録済み定義の意味変更を拒否するトリガー | 新規 (`npm run db:migration guard_recorded_definition_changes`) |
+| `scripts/p0-2/check_definition_guard.py` | トリガーの検証 (ローカル専用) | 新規 |
+| `src/features/records/buildSaveValues.ts` | 任意の「はい / いいえ」はチェック時だけ送る | 変更 |
+| `src/features/records/buildSaveValues.test.ts` | 上記のテスト | 新規 |
+| `src/features/record-items/buildFieldInsert.ts` | フィールド追加フォームの検証と insert 値の組み立て、表示名・単位の正規化、並び順の採番 | 新規 |
+| `src/features/record-items/buildFieldInsert.test.ts` | 上記のテスト | 新規 |
+| `src/features/record-items/api.ts` | 項目作成の簡素化、名前変更、フィールド追加・表示変更・有効切替 | 変更 |
+| `src/features/record-items/useRecordItems.ts` | 上記の操作をフックに追加 | 変更 |
+| `src/features/record-items/NewFieldForm.tsx` | フィールド追加フォーム | 新規 |
+| `src/features/record-items/FieldTable.tsx` | フィールド一覧 (表示名・単位の編集、有効切替) | 新規 |
+| `src/pages/RecordItemDetailPage.tsx` | 項目の詳細画面 `/items/:id` | 新規 |
+| `src/App.tsx` | `/items/:id` のルート追加 | 変更 |
+| `src/features/record-items/NewRecordItemForm.tsx` | 名前・キー・頻度だけのフォームへ | 変更 |
+| `src/features/record-items/RecordItemTable.tsx` | 詳細画面へのリンク列を追加 | 変更 |
+| `src/pages/RecordItemsPage.tsx` | 作成後に詳細画面へ移る | 変更 |
+| `README.md` / `docs/reviews/database-design-review.md` | 仕様と P0-2 の対応状況 | 変更 |
+
+---
+
+## Task 1: 記録済み定義の意味変更を DB で拒否する
+
+**Files:**
+- Create: `supabase/migrations/<timestamp>_guard_recorded_definition_changes.sql`
+- Create: `scripts/p0-2/check_definition_guard.py`
+
+**Interfaces:**
+- Consumes: `scripts/p1/local_api.py` の `Checker`, `new_user`, `load_ids`, `save`, `patch`, `insert` (シグネチャは同ファイルのとおり。`patch(token, table, row_id, values) -> (status, body)`、`expect_error(name, status, body, expected_message)` は message の部分一致)。
+- Produces: 次の例外メッセージ (日本語、部分一致で検証される)。
+  - `record_items.frequency`: `記録がある項目の頻度は変更できません`
+  - `record_items.item_key`: `記録がある項目のキーは変更できません`
+  - `record_fields.value_type`: `記録があるフィールドの種類は変更できません。新しいフィールドを追加してください`
+  - `record_fields.field_key`: `記録があるフィールドのキーは変更できません`
+  - `record_fields.item_id`: `記録があるフィールドは別の項目へ移せません`
+
+- [ ] **Step 1: ローカル Supabase を起動する**
+
+Run: `npm run db:start`
+Expected: 起動済みまたは起動完了の表示。失敗したらフォールバックせずユーザーに報告する。
+
+- [ ] **Step 2: 検証スクリプトを書く**
+
+`scripts/p0-2/check_definition_guard.py` を `scripts/p1/step5_delete_protection.py` と同じ形 (`run() -> Checker`、`__main__` で summary と終了コード) で書く。`local_api` は `sys.path.insert(0, <このファイルから見た ../p1>)` で読み込む。`new_user("p0-2")` で新しいユーザーを作り、確認する場面は次のとおり (名前はそのまま Checker の表示名にする)。
+
+| 確認名 | 操作 | 期待 |
+|---|---|---|
+| 記録がある項目の頻度は変えられない | `alcohol` に1件 `save` した後、`frequency` を `daily` に PATCH | 頻度のメッセージで拒否 |
+| 記録がある項目のキーは変えられない | 同 `item_key` を `alcohol_x` に PATCH | 項目キーのメッセージで拒否 |
+| 同じ頻度での更新は通る | 同 `frequency` を `multiple` (現在値) に PATCH | 200 |
+| 記録がある項目の名前は変えられる | 同 `name` を変更 | 200 |
+| 記録があるフィールドの種類は変えられない | `amount` の `value_type` を `score` に PATCH | 種類のメッセージで拒否 |
+| 記録があるフィールドのキーは変えられない | `amount` の `field_key` を `amount_x` に PATCH | フィールドキーのメッセージで拒否 |
+| 記録があるフィールドは別の項目へ移せない | `amount` の `item_id` を `outing` の id に PATCH | 所属項目のメッセージで拒否 |
+| 記録があるフィールドの表示名と単位は変えられる | `amount` の `label` と `unit` を変更 | 200 |
+| 記録があるフィールドの有効/無効は切り替えられる | `amount` の `is_active` を false → true | どちらも 200 |
+| 記録がない項目の頻度とキーは変えられる | `insert` した架空の項目 `reading` (multiple、記録なし) の `frequency` と `item_key` を変更 | 200 |
+| 記録がないフィールドの種類とキーは変えられる | `reading` に `insert` したフィールド (number) の `value_type` と `field_key` を変更 | 200 |
+| 値のないフィールドの種類は変えられる | `alcohol` に任意の text フィールド `memo2` を `insert` し、`amount` だけで1件 `save` した後、`memo2` の `value_type` を `number` に PATCH | 200 |
+
+- [ ] **Step 3: マイグレーションがない状態で実行し、失敗を確かめる**
+
+Run: `python scripts/p0-2/check_definition_guard.py`
+Expected: 「〜は変えられない」の5件が NG (更新が通ってしまう)、終了コード1。
+
+- [ ] **Step 4: マイグレーションを書く**
+
+`npm run db:migration guard_recorded_definition_changes` でファイルを作り、次を定義する。
+
+- `public.guard_recorded_item_changes()` returns trigger、`language plpgsql`、`set search_path = ''`。`new.frequency is distinct from old.frequency` または `new.item_key is distinct from old.item_key` で、かつ `exists (select 1 from public.records where item_id = old.id)` のとき、上の Produces のメッセージで `raise exception`。どちらに当たるかで別メッセージにする。
+- `public.guard_recorded_field_changes()` returns trigger、同じ設定。`value_type` / `field_key` / `item_id` のいずれかが変わり、かつ `exists (select 1 from public.record_values where field_id = old.id)` のとき、該当するメッセージで拒否。
+- `create trigger guard_recorded_item_changes before update on public.record_items for each row execute function public.guard_recorded_item_changes();` と、`record_fields` 側の同様のトリガー。
+- 各関数に `comment on function` で目的 (P0-2: 記録済み定義の意味変更の禁止。意味を変えたいときは新しいフィールドを作る) を書く。
+
+- [ ] **Step 5: DB を作り直して適用する**
+
+Run: `npm run db:reset`
+Expected: 全マイグレーションがエラーなく適用される。
+
+- [ ] **Step 6: 検証スクリプトが通ることを確かめる**
+
+Run: `python scripts/p0-2/check_definition_guard.py`
+Expected: 全件 OK、終了コード0。
+
+- [ ] **Step 7: 既存の P1 検証が壊れていないことを確かめる**
+
+Run: `python scripts/p1/run_all.py`
+Expected: まとめの全 Step が OK。
+
+- [ ] **Step 8: コミットする**
+
+```bash
+git add supabase/migrations/*_guard_recorded_definition_changes.sql scripts/p0-2/check_definition_guard.py
+git commit -m "feat: 記録がある定義の意味が変わる更新を DB で拒否する (P0-2)"
+```
+
+---
+
+## Task 2: 任意の「はい / いいえ」はチェックしたときだけ送る
+
+**Files:**
+- Modify: `src/features/records/buildSaveValues.ts` (`case "boolean"` の分岐)
+- Test: `src/features/records/buildSaveValues.test.ts`
+
+**Interfaces:**
+- Consumes: `buildSaveValues(fields: RecordField[], draft: DraftValues): SaveValueInput[]` (既存、シグネチャは変えない)。
+- Produces: なし (振る舞いの変更のみ)。
+
+- [ ] **Step 1: 失敗するテストを書く**
+
+テスト用の `RecordField` を作るヘルパー `field(overrides)` を `buildHistoryCards.test.ts` と同じ要領で用意し (既定は `value_type: "boolean"`、`is_required: false`、`is_active: true`)、次を書く。
+
+- `sends required boolean as false when unchecked`: 必須・`draft` に値なし → `[{ field_id: "f1", value_bool: false }]`
+- `sends required boolean as true when checked`: 必須・`true` → `[{ field_id: "f1", value_bool: true }]`
+- `sends optional boolean only when checked`: 任意・`true` → `[{ field_id: "f1", value_bool: true }]`
+- `omits optional boolean when unchecked`: 任意・`false` と `undefined` のどちらでも → `[]`
+
+- [ ] **Step 2: テストが失敗することを確かめる**
+
+Run: `npx vitest run src/features/records/buildSaveValues.test.ts`
+Expected: `omits optional boolean when unchecked` が FAIL (`[{ value_bool: false }]` が返る)。
+
+- [ ] **Step 3: `case "boolean"` を直す**
+
+必須なら現状どおり `raw === true` を常に送り、任意なら `raw === true` のときだけ `{ field_id, value_bool: true }` を送る。ファイル先頭のコメントに、任意の「はい / いいえ」はチェック時だけ記録する旨を1行足す。
+
+- [ ] **Step 4: テストが通ることを確かめる**
+
+Run: `npx vitest run src/features/records/buildSaveValues.test.ts`
+Expected: 4件 PASS。
+
+- [ ] **Step 5: コミットする**
+
+```bash
+git add src/features/records/buildSaveValues.ts src/features/records/buildSaveValues.test.ts
+git commit -m "feat: 任意の「はい/いいえ」はチェックしたときだけ記録する"
+```
+
+---
+
+## Task 3: フィールド追加の入力検証と insert 値の組み立て
+
+**Files:**
+- Create: `src/features/record-items/buildFieldInsert.ts`
+- Test: `src/features/record-items/buildFieldInsert.test.ts`
+
+**Interfaces:**
+- Consumes: `ValueType`, `HistoryAggregation`, `RecordField` (`src/types/app.ts`)。
+- Produces:
+
+```ts
+// フォームの生の入力 (数値系も文字列のまま持つ)
+export type NewFieldForm = {
+  label: string;
+  fieldKey: string;
+  valueType: ValueType;
+  isRequired: boolean;
+  minValue: string;
+  maxValue: string;
+  unit: string;
+  historyAggregation: HistoryAggregation;
+  maxLength: string;
+};
+
+// record_fields への insert 値 (item_id / user_id / sort_order は api 側で付ける)
+export type NewFieldValues = {
+  label: string;
+  field_key: string;
+  value_type: ValueType;
+  is_required: boolean;
+  min_value: number | null;
+  max_value: number | null;
+  unit: string | null;
+  history_aggregation: HistoryAggregation;
+  max_length: number | null;
+};
+
+export const initialNewFieldForm: NewFieldForm; // label "", fieldKey "", valueType "boolean", isRequired false, 数値系 "", unit "", historyAggregation "none", maxLength ""
+
+export function buildFieldInsert(form: NewFieldForm): NewFieldValues; // 不正なら Error を投げる
+export function normalizeFieldDisplay(label: string, unit: string): { label: string; unit: string | null }; // 表示名・単位の変更用
+export function nextFieldSortOrder(fields: Pick<RecordField, "sort_order">[]): number;
+```
+
+エラーメッセージ (テストで完全一致を確かめる):
+- 表示名が空 (前後の空白を除いて): `表示名を入力してください`
+- キーが `^[a-z0-9_-]+$` に合わない: `キーは半角英小文字・数字・_・- で入力してください`
+- 下限が数値でない: `下限は数値で入力してください` / 上限も同様に `上限は数値で入力してください`
+- 下限 > 上限: `下限は上限以下にしてください`
+- 文字数の上限が1以上の整数でない: `文字数の上限は1以上の整数で入力してください`
+
+- [ ] **Step 1: 失敗するテストを書く**
+
+`buildFieldInsert.test.ts` に次を書く (フォームは `{ ...initialNewFieldForm, ...overrides }` で作る)。
+
+- `builds a numeric field with bounds, unit and aggregation`: `{ label: " ページ数 ", fieldKey: "pages", valueType: "number", minValue: "0", maxValue: "1000", unit: "p", historyAggregation: "sum" }` → `{ label: "ページ数", field_key: "pages", value_type: "number", is_required: false, min_value: 0, max_value: 1000, unit: "p", history_aggregation: "sum", max_length: null }`
+- `keeps zero as a bound`: `valueType: "score", minValue: "0"` → `min_value: 0`
+- `treats blank bounds as null`: `valueType: "number", minValue: "  ", unit: "  "` → `min_value: null, unit: null`
+- `drops numeric settings when value type is text`: `valueType: "text", minValue: "1", unit: "p", historyAggregation: "sum", maxLength: "100"` → `min_value: null, max_value: null, unit: null, history_aggregation: "none", max_length: 100`
+- `drops max length when value type is boolean`: `valueType: "boolean", maxLength: "100", isRequired: true` → `max_length: null, is_required: true`
+- 各エラーメッセージ: 表示名 `"  "`、キー `"Pages"`、下限 `"abc"`、上限 `"x"`、下限 `"10"` 上限 `"1"`、文字数 `"0"` と `"1.5"` で、上のメッセージの `Error` が投げられる
+- `normalizeFieldDisplay trims label and nulls blank unit`: `(" メモ ", " ")` → `{ label: "メモ", unit: null }`。`("  ", "g")` は `表示名を入力してください`
+- `nextFieldSortOrder`: `[]` → 1、`[{ sort_order: 2 }, { sort_order: 5 }]` → 6
+
+- [ ] **Step 2: テストが失敗することを確かめる**
+
+Run: `npx vitest run src/features/record-items/buildFieldInsert.test.ts`
+Expected: モジュールが見つからず FAIL。
+
+- [ ] **Step 3: `buildFieldInsert.ts` を実装する**
+
+数値・点数のときだけ下限・上限・単位・集約を読み、テキストのときだけ文字数上限を読む。それ以外は null / `"none"`。数値の解釈は `Number(text.trim())` で `Number.isNaN` を不正とする (空白だけは未入力)。
+
+- [ ] **Step 4: テストが通ることを確かめる**
+
+Run: `npx vitest run src/features/record-items/buildFieldInsert.test.ts`
+Expected: 全件 PASS。
+
+- [ ] **Step 5: コミットする**
+
+```bash
+git add src/features/record-items/buildFieldInsert.ts src/features/record-items/buildFieldInsert.test.ts
+git commit -m "feat: フィールド追加の入力検証と insert 値の組み立てを追加"
+```
+
+---
+
+## Task 4: 項目の詳細画面 `/items/:id`
+
+**Files:**
+- Modify: `src/features/record-items/api.ts`
+- Modify: `src/features/record-items/useRecordItems.ts`
+- Create: `src/features/record-items/NewFieldForm.tsx`
+- Create: `src/features/record-items/FieldTable.tsx`
+- Create: `src/pages/RecordItemDetailPage.tsx`
+- Modify: `src/App.tsx` (`<Route path="/items/:id" element={<RecordItemDetailPage />} />` を `RequireAuth` の内側、`/items` の隣に追加)
+
+**Interfaces:**
+- Consumes: Task 3 の `NewFieldForm` 型, `initialNewFieldForm`, `buildFieldInsert`, `normalizeFieldDisplay`, `nextFieldSortOrder`, `NewFieldValues`。
+- Produces (`api.ts`):
+
+```ts
+export async function renameItem(itemId: string, name: string): Promise<void>;
+export async function addField(item: RecordItemWithFields, values: NewFieldValues): Promise<void>; // user_id は supabase.auth.getUser()、sort_order は nextFieldSortOrder(item.record_fields)
+export async function updateFieldDisplay(fieldId: string, label: string, unit: string | null): Promise<void>; // label と unit を1回の update で
+export async function setFieldActive(fieldId: string, isActive: boolean): Promise<void>;
+```
+
+- Produces (`useRecordItems` の戻り値に追加):
+
+```ts
+renameItem: (itemId: string, name: string) => Promise<void>;
+addField: (itemId: string, values: NewFieldValues) => Promise<void>;
+updateFieldDisplay: (fieldId: string, label: string, unit: string | null) => Promise<void>;
+toggleFieldActive: (fieldId: string) => Promise<void>;
+```
+
+いずれも書き込み後に `reload()` する (既存の `toggleActive` と同じ形)。
+
+- [ ] **Step 1: `api.ts` と `useRecordItems.ts` に上の関数を追加する**
+
+`renameItem` は前後の空白を除き、空なら `項目名を入力してください` の Error を投げる。
+
+- [ ] **Step 2: `NewFieldForm.tsx` を作る**
+
+Props は `{ onSubmit: (values: NewFieldValues) => Promise<void> }`。状態は `NewFieldForm` 型で持ち、送信時に `buildFieldInsert` を通す。種類が `number` / `score` のときだけ下限・上限・単位・集約 (`なし` / `合計`) を、`text` のときだけ文字数の上限を表示する。成功したら `initialNewFieldForm` に戻す。エラーと送信中の扱いは既存の `NewRecordItemForm` と同じ (メッセージ表示、送信中はボタン無効)。種類の選択肢の表示名は既存どおり `はい / いいえ`・`数値`・`テキスト`・`点数`。
+
+- [ ] **Step 3: `FieldTable.tsx` を作る**
+
+Props は `{ fields: RecordField[]; onSaveDisplay: (fieldId: string, label: string, unit: string | null) => Promise<void>; onToggleActive: (fieldId: string) => Promise<void> }`。列は 表示名 (入力欄) / キー / 種類 / 必須 / 範囲 / 文字数 / 単位 (数値・点数のみ入力欄) / 集約 / 状態 / 操作 (`保存`・`無効にする` または `有効にする`)。保存時に `normalizeFieldDisplay` を通し、エラーは行の下に出す。無効なフィールドの行には既存の `inactive` クラスを付ける。フィールドが0個なら `フィールドはありません。` と表示する。
+
+- [ ] **Step 4: `RecordItemDetailPage.tsx` を作る**
+
+`useParams` の `id` と `useRecordItems()` の `items` から項目を探す。読み込み後に見つからなければ `項目が見つかりません。` と `/items` へのリンクを出す。見つかれば、`/items` へ戻るリンク、名前の入力欄と `名前を保存`、キーと頻度の表示 (`(作成後は変更できません)` を添える)、`FieldTable`、次の注記、`NewFieldForm` を並べる。
+
+注記の文言 (そのまま使う):
+
+```text
+作成後に変えられるのは、フィールドの表示名と単位だけです。単位は表記の言い換えにだけ使ってください (例: グラム → g)。意味を変えたいときは、新しいフィールドを追加して、古いフィールドを無効にしてください。古いフィールドの値を引き継ぎたいときは、SQL で行ってください。
+```
+
+- [ ] **Step 5: 型・lint・テストを通す**
+
+Run: `npm run build`、`npm run lint`、`npm test`
+Expected: すべてエラーなし。
+
+- [ ] **Step 6: コミットする**
+
+```bash
+git add src/features/record-items src/pages/RecordItemDetailPage.tsx src/App.tsx
+git commit -m "feat: 項目の詳細画面でフィールドの追加・表示変更・有効切替をできるようにする"
+```
+
+---
+
+## Task 5: 一覧と項目作成を新しい流れにつなぐ
+
+**Files:**
+- Modify: `src/features/record-items/api.ts` (`NewItemInput`, `createItem`)
+- Modify: `src/features/record-items/useRecordItems.ts` (`addItem`)
+- Modify: `src/features/record-items/NewRecordItemForm.tsx`
+- Modify: `src/features/record-items/RecordItemTable.tsx`
+- Modify: `src/pages/RecordItemsPage.tsx`
+
+**Interfaces:**
+- Consumes: Task 4 の `/items/:id`。
+- Produces:
+
+```ts
+export type NewItemInput = { name: string; itemKey: string; frequency: Frequency };
+export async function createItem(input: NewItemInput): Promise<string>; // record_items に1行 insert し、作った id を返す。フィールドは作らない
+// useRecordItems: addItem: (input: NewItemInput) => Promise<string>
+```
+
+- [ ] **Step 1: `createItem` と `addItem` を変える**
+
+`createItem` からフィールドの insert と `RecordFieldInsert` の利用を取り除き (使われなくなった型の別名は消す)、insert した項目の `id` を返す。`sort_order` の採番は現状のまま。
+
+- [ ] **Step 2: `NewRecordItemForm.tsx` を名前・キー・頻度だけにする**
+
+値の種類・値のラベル・メモの入力欄と初期値を削る。Props を `{ onSubmit: (input: NewItemInput) => Promise<void> }` のまま保つ。
+
+- [ ] **Step 3: 一覧に詳細へのリンク列を足し、作成後に詳細画面へ移す**
+
+`RecordItemTable` の最後に見出し `詳細` の列を足し、各行に `<Link to={`/items/${item.id}`}>詳細</Link>` を置く (無効な項目も含む)。`RecordItemsPage` は `addItem` の戻り値の id で `navigate(`/items/${id}`)` する。
+
+- [ ] **Step 4: 型・lint・テストを通す**
+
+Run: `npm run build`、`npm run lint`、`npm test`
+Expected: すべてエラーなし。
+
+- [ ] **Step 5: コミットする**
+
+```bash
+git add src/features/record-items src/pages/RecordItemsPage.tsx
+git commit -m "feat: 項目は名前・キー・頻度で作り、詳細画面でフィールドを足す流れにする"
+```
+
+---
+
+## Task 6: ドキュメントの更新と通しの確認
+
+**Files:**
+- Modify: `README.md` (「現時点で未実装の内容」の「記録項目の名前変更・削除、フィールド定義の編集UI」の行と、記録項目管理の説明)
+- Modify: `docs/reviews/database-design-review.md` (「2. 記録済み定義の意味を変える更新を禁止する」の対応候補)
+
+**Interfaces:**
+- Consumes: Task 1〜5 の成果。
+- Produces: なし。
+
+- [ ] **Step 1: README を更新する**
+
+未実装の行を「記録項目の削除、フィールドの削除・並べ替え、作成後の種類・必須・範囲・集約の変更」に改める。記録項目管理の説明に、作成後に変えられる範囲 (項目名、フィールドの表示名・単位)、意味を変えたいときの手順 (新しいフィールドを追加して古いものを無効化)、値の引き継ぎは SQL で行うこと、任意の「はい / いいえ」はチェックしたときだけ記録されること、記録がある定義の頻度・種類・キーの変更は DB が拒否することを書く。
+
+- [ ] **Step 2: 設計レビューの P0-2 を更新する**
+
+対応候補のうち `frequency` と `value_type` の拒否にチェックを入れ、`item_key` / `field_key` は「記録がある場合は DB で拒否する」と明記してチェックを入れる。「定義更新を RPC 経由に寄せるか」は「寄せない (2026-12-06 判断。直接 UPDATE をトリガーで守る)」と書いてチェックを入れる。条件付き許可の列 (下限上限・文字数・必須・集約) は「DB では縛らず、画面では作成時のみ設定」と書き添える。
+
+- [ ] **Step 3: 全体の検証を通す**
+
+Run: `npm run build`、`npm run lint`、`npm run format:check`、`npm test`、`python scripts/p0-2/check_definition_guard.py`、`python scripts/p1/run_all.py`
+Expected: すべてエラーなし・全件 OK。
+
+- [ ] **Step 4: コミットする**
+
+```bash
+git add README.md docs/reviews/database-design-review.md
+git commit -m "docs: 項目定義の編集範囲と P0-2 の対応状況を記録"
+```
+
+- [ ] **Step 5: ユーザーに画面での確認を依頼する**
+
+ローカルの Supabase を起動したまま、ユーザーに `npm --prefix ~/Personal/develop/evluv-lifelog run dev` で次を確かめてもらう。結果はこの計画の末尾に「実施記録」として書き、コミットする。
+
+- 架空の項目「読書」(`reading`、1日1回) を作ると、詳細画面へ移る。
+- 詳細画面で、数値のフィールド (下限0・単位 `p`・集約 合計) と任意の「はい / いいえ」とテキスト (文字数上限100) を追加できる。種類を切り替えると、対象外の入力欄が消える。
+- 表示名と単位を変更でき、一覧と記録画面に反映される。
+- フィールドを無効にすると記録画面から消え、有効に戻すと再び出る。
+- 記録画面で、任意の「はい / いいえ」をチェックして保存すると履歴に出て、外して保存し直すと消える。
+- 存在しない id (`/items/00000000-0000-0000-0000-000000000000`) を開くと「項目が見つかりません。」と出る。
+
+- [ ] **Step 6: PR の作成と push の許可を求める**
+
+ユーザーに、作業ブランチの push と `develop` への PR の作成の許可を求める。マージで本番にマイグレーションが適用されることを添える。マージはユーザーが行う。
