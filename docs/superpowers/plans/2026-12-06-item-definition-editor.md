@@ -39,6 +39,7 @@
 - 古い画面からの保存: 読み込んだあとでフィールドを再有効化すると、古い構成での保存が断られ、過去の値が残ること (Task 1B の検証 `再有効化のあとは古い構成での保存が断られる`)。
 - 値のない記録の履歴: フィールドが0個の項目の記録が、履歴に項目名と「記録あり」で出ること。値のある記録と同じ日に混ざっても「記録あり」を足さないこと (Task 2B のテスト)。
 - 詳細画面の読み込みの失敗: 定義の取得に失敗したときに「項目が見つかりません」と出さないこと。保存後の取り直しの失敗は、保存の失敗と区別して出すこと (Task 4 Step 4)。
+- DB のエラーの文言が画面に届く: supabase-js の RPC・insert・update は、失敗をただのオブジェクト (`Error` ではない) で返す。そのまま投げると、画面の `err instanceof Error` を通らず、汎用のメッセージになる。この計画で足す・変える書き込みの関数は、`toError` で `Error` に包み直してから投げること。構成の不一致で断られた保存に、再読み込みの案内が出ること (Task 1B Step 10、Task 6 Step 5、PR #3 3巡目指摘15)。
 
 ---
 
@@ -54,7 +55,9 @@
 | `scripts/p1/local_api.py` | `save()` が `p_field_ids` を渡す | 変更 |
 | `package.json` / `package-lock.json` | `pg` を devDependency に追加 | 変更 |
 | `src/types/database.ts` | `save_record` の引数追加に伴う再生成 | 変更 (`npm run db:types`) |
-| `src/features/records/api.ts` / `useTodayRecords.ts` / `RecordItemCard.tsx` | 保存時に、読み込んだ有効フィールドの ID を渡す | 変更 |
+| `src/lib/supabase/toError.ts` | supabase-js が返すエラー (ただのオブジェクト) を `Error` に包み直す | 新規 |
+| `src/lib/supabase/toError.test.ts` | 上記のテスト | 新規 |
+| `src/features/records/api.ts` / `useTodayRecords.ts` / `RecordItemCard.tsx` | 保存時に、読み込んだ有効フィールドの ID を渡す。保存のエラーを `toError` で包み直す | 変更 |
 | `src/features/records/buildSaveValues.ts` | 任意の「はい / いいえ」はチェック時だけ送る | 変更 |
 | `src/features/records/buildSaveValues.test.ts` | 上記のテスト | 新規 |
 | `src/features/records/buildHistoryCards.ts` | 値のない記録を履歴に「記録あり」と出す | 変更 |
@@ -181,7 +184,7 @@ Task 1 の直後に行う (Task 1 のガードがあることを前提に検証�
 - 保存側は共有ロック (`for share`) を2か所で取る。`save_record` の入口 (項目行と、その項目のフィールド行すべて) と、既存トリガー `sync_record_frequency` / `validate_record_value` (定義の行)。定義の変更のガードにはロックを足さない。
 - `save_record` に必須の引数 `p_field_ids uuid[]` を足し、ロック取得後の有効フィールドの集合と違えば保存を断る。
 - フィールドの追加と別の項目からの移動では、新設トリガー `lock_item_for_field_change` が追加先・移し先の項目の行を `for no key update` でロックし、照合を通った保存の確定まで待たせる (PR #3 再レビュー指摘3′)。
-- 記録画面は、読み込んだ有効フィールドの ID を保存時に渡す。
+- 記録画面は、読み込んだ有効フィールドの ID を保存時に渡す。断られたときは、DB の例外の文言 (再読み込みの案内) をカードのエラー欄に出す (PR #3 3巡目指摘15)。
 
 **Files:**
 - Create: `supabase/migrations/<timestamp>_serialize_record_saves.sql`
@@ -190,6 +193,7 @@ Task 1 の直後に行う (Task 1 のガードがあることを前提に検証�
 - Modify: `scripts/p1/local_api.py` (`save()`)
 - Modify: `package.json` / `package-lock.json` (`pg` を devDependency に追加)
 - Modify: `src/types/database.ts` (`npm run db:types` で再生成)
+- Create: `src/lib/supabase/toError.ts`、`src/lib/supabase/toError.test.ts`
 - Modify: `src/features/records/api.ts` (`saveRecord`)、`src/features/records/useTodayRecords.ts` (`save`)、`src/features/records/RecordItemCard.tsx` (`onSave` の呼び出しと型)
 
 **Interfaces:**
@@ -200,6 +204,7 @@ Task 1 の直後に行う (Task 1 のガードがあることを前提に検証�
   - `saveRecord(itemId: string, recordedOn: string, fieldIds: string[], values: SaveValueInput[]): Promise<string>`
   - `useTodayRecords` の `save(itemId: string, fieldIds: string[], values: SaveValueInput[]): Promise<void>`、`RecordItemCard` の `onSave` も同じ形。
   - `local_api.save(token, item_id, values, recorded_on, field_ids=None)`: `field_ids` を省くと、その時点の項目の有効フィールドを取り直して渡す (既存の22か所の呼び出しは変えずに済む)。
+  - `toError(error: { message: string }): Error` (`src/lib/supabase/toError.ts`): `new Error(error.message, { cause: error })` を返す。`code` などの元の情報は `cause` に残る。Task 4・5 の書き込みの関数も使う。
 
 - [ ] **Step 1: `pg` を入れる**
 
@@ -305,7 +310,12 @@ Expected: `src/types/database.ts` の差分が、`save_record` の `Args` に `p
 - `saveRecord` に引数 `fieldIds: string[]` を足し (Interfaces の順)、`p_field_ids: fieldIds` を RPC に渡す。
 - `useTodayRecords` の `save` に `fieldIds` を足し、`saveRecord` へ渡す。
 - `RecordItemCard` の `onSave` の型に `fieldIds` を足し、`handleSubmit` で `item.record_fields.map((f) => f.id)` を渡す (`item.record_fields` は `fetchActiveItemsWithFields` が読んだ有効フィールドだけ)。
-- 断られたときの表示は、既存の `catch` がそのまま `err.message` を出す (`PostgrestError` は `Error` を継承している)。表示の変更はしない。
+- 保存のエラーを `Error` に包み直す (PR #3 3巡目指摘15)。
+  - 背景: `supabase.rpc(...)` は、`throwOnError` を使わない限り、失敗を `Error` ではないただのオブジェクトで返す (postgrest-js 2.110.2 の `PostgrestBuilder` は、応答の本文を `JSON.parse` した値を `error` に入れる。`PostgrestError` を作るのは `throwOnError` のときだけ)。現行の `saveRecord` はこれをそのまま `throw error` するので、`RecordItemCard` の `err instanceof Error` を通らず、どのエラーでも「保存に失敗しました」と出る。構成の不一致で断られても、再読み込みの案内が出ない。
+  - まず `src/lib/supabase/toError.test.ts` を書き、失敗を確かめてから `toError.ts` を作る。テスト: `wraps a plain error object`: `{ message: "項目の設定が変わりました。画面を読み込み直してから保存してください", code: "P0001" }` を渡すと、`instanceof Error` が true、`message` が同じ文言、`cause` が渡したオブジェクト。
+  - `saveRecord` は `if (error) throw toError(error);` にする。`RecordItemCard` の `catch` は変えない (`err.message` に DB の例外の文言が届く)。
+  - 構成の不一致を SQLSTATE などで見分けて画面側で文言を差し替えることはしない。例外の文言がそのまま利用者向けの案内になっているため。
+  - `src/features/records/api.ts` の読み込みの関数と、`src/features/auth/api.ts` は変えない (この計画の範囲外。認証のエラーは `AuthError` で、もとから `Error` を継承している)。
 
 - [ ] **Step 11: 型・lint・テストを通す**
 
@@ -320,7 +330,7 @@ Expected: どちらも全件 OK。
 - [ ] **Step 13: コミットする**
 
 ```bash
-git add supabase/migrations/*_serialize_record_saves.sql scripts/p0-2/check_save_contract.py scripts/p0-2/check_concurrent_save.mjs scripts/p1/local_api.py package.json package-lock.json src/types/database.ts src/features/records/api.ts src/features/records/useTodayRecords.ts src/features/records/RecordItemCard.tsx
+git add supabase/migrations/*_serialize_record_saves.sql scripts/p0-2/check_save_contract.py scripts/p0-2/check_concurrent_save.mjs scripts/p1/local_api.py package.json package-lock.json src/types/database.ts src/lib/supabase/toError.ts src/lib/supabase/toError.test.ts src/features/records/api.ts src/features/records/useTodayRecords.ts src/features/records/RecordItemCard.tsx
 git commit -m "feat: 保存と定義の変更を直列化し、保存時にフィールド構成を照合する (PR #3 指摘1・3)"
 ```
 
@@ -538,7 +548,7 @@ git commit -m "feat: フィールド追加の入力検証と insert 値の組み
 - Modify: `src/App.tsx` (`<Route path="/items/:id" element={<RecordItemDetailPage />} />` を `RequireAuth` の内側、`/items` の隣に追加)
 
 **Interfaces:**
-- Consumes: Task 3 の `NewFieldForm` 型, `initialNewFieldForm`, `buildFieldInsert`, `normalizeFieldDisplay`, `nextFieldSortOrder`, `NewFieldValues`。
+- Consumes: Task 3 の `NewFieldForm` 型, `initialNewFieldForm`, `buildFieldInsert`, `normalizeFieldDisplay`, `nextFieldSortOrder`, `NewFieldValues`。Task 1B の `toError`。
 - Produces (`api.ts`):
 
 ```ts
@@ -558,7 +568,7 @@ updateFieldDisplay: (fieldId: string, label: string, unit: string | null) => Pro
 toggleFieldActive: (fieldId: string) => Promise<void>;
 ```
 
-いずれも書き込み後に `reload()` する (既存の `toggleActive` と同じ形)。書き込みが失敗したら Error を投げ (呼び出し側がその場に表示する)、取り直しが失敗したら投げずに `error` に入れる (既存の `reload()` のまま)。
+いずれも書き込み後に `reload()` する (既存の `toggleActive` と同じ形)。書き込みが失敗したら Error を投げ (呼び出し側がその場に表示する。`api.ts` では supabase-js の `error` を Task 1B の `toError` で包み直して投げる。PR #3 3巡目指摘15)、取り直しが失敗したら投げずに `error` に入れる (既存の `reload()` のまま)。
 
 - [ ] **Step 1: `api.ts` と `useRecordItems.ts` に上の関数を追加する**
 
@@ -630,7 +640,7 @@ export async function createItem(input: NewItemInput): Promise<string>; // recor
 
 - [ ] **Step 1: `createItem` と `addItem` を変える**
 
-`createItem` からフィールドの insert と `RecordFieldInsert` の利用を取り除き (使われなくなった型の別名は消す)、insert した項目の `id` を返す。`sort_order` の採番は現状のまま。
+`createItem` からフィールドの insert と `RecordFieldInsert` の利用を取り除き (使われなくなった型の別名は消す)、insert した項目の `id` を返す。insert の失敗は Task 1B の `toError` で包み直して投げる (PR #3 3巡目指摘15)。`sort_order` の採番は現状のまま。
 
 使われなくなる import も消す (PR #3 指摘11)。`tsconfig.app.json` の `noUnusedLocals: true` により、残すと `npm run build` が止まるため。
 
@@ -709,7 +719,7 @@ git commit -m "docs: 項目定義の編集範囲と P0-2 の対応状況を記�
 - フィールドを無効にすると記録画面から消え、有効に戻すと再び出る。
 - 記録画面で、任意の「はい / いいえ」をチェックして保存すると履歴に出て、外して保存し直すと消える。
 - フィールドが0個の架空の項目 (「水分補給」`hydration`、1日に複数回) を作って記録画面で保存すると、履歴に「水分補給」と「記録あり」が出る。
-- 記録画面を開いたまま、別のタブの詳細画面でその項目のフィールドを無効化または再有効化し、元のタブで保存すると、「項目の設定が変わりました。画面を読み込み直してから保存してください」と出て保存されない。読み込み直すと保存できる。
+- 記録画面を開いたまま、別のタブの詳細画面でその項目のフィールドを無効化または再有効化し、元のタブで保存すると、「項目の設定が変わりました。画面を読み込み直してから保存してください」と出て保存されない (「保存に失敗しました」ではないこと。PR #3 3巡目指摘15)。読み込み直すと保存できる。
 - 存在しない id (`/items/00000000-0000-0000-0000-000000000000`) を開くと「項目が見つかりません。」と出る。
 - 他人の項目の id を開くと「項目が見つかりません。」と出る。id は、検証スクリプトが作ったユーザー (例: `p0-2`) の項目を、ローカルの Studio (`http://127.0.0.1:54323`) の `record_items` から控える (PR #3 指摘9)。
 - 一覧で無効にした項目も、一覧のリンクから詳細画面を開け、名前の変更・フィールドの追加・フィールドの無効化ができる (PR #3 指摘9)。
