@@ -257,6 +257,7 @@ export type Database = {
       }
       save_record: {
         Args: {
+          p_field_ids: string[]
           p_item_id: string
           p_recorded_at?: string
           p_recorded_on: string
