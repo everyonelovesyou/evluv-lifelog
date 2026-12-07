@@ -28,7 +28,7 @@
 - 種類を数値から切り替えたとき: フォームで「数値」にして下限・単位・集約を入れた後に「テキスト」へ切り替えると、隠れた入力値が送信に残りうる。送信値では対象外の種類の設定が null / `none` になること (Task 3 のテスト `drops numeric settings when value type is text`)。
 - 0 や空白だけの入力: 下限 `"0"` は有効な値として送られ、空白だけ `"  "` は未入力 (null) として扱われること (Task 3 のテスト `keeps zero as a bound` / `treats blank bounds as null`)。
 - 範囲の端の入力: `1e309` のように無限大になる下限・上限は不正とし、文字数の上限は `2147483647` まで通して `2147483648` を断ること (Task 3 のテスト `rejects bounds that overflow to infinity` / `accepts max length up to the integer limit`)。
-- 項目キーの書式: 項目キーも送信時に `parseKey` で確かめること。入力欄の `pattern` は `v` フラグで文法エラーにならない形であること (Task 3 のテスト `input pattern accepts the same keys under the v flag`、Task 5 Step 2)。
+- 項目キーの書式: 項目キーも送信時に `parseKey` で確かめること。入力欄の `pattern` は `v` フラグで文法エラーにならない形であること (Task 3 のテスト `input pattern accepts the same keys under the v flag`、Task 5 Step 2)。前後に空白のあるキーは、`parseKey` もブラウザの `pattern` も同じく拒否すること (Task 3 のテスト `rejects surrounding spaces like the input pattern`、PR #3 再レビュー指摘7′)。
 - 合否は結果で判定する: 「通る」の確認は、返った1行の `id` と列の値で判定し、何も更新されない `[]` を成功と数えないこと。「拒否」の確認は、拒否のあとに元の値のままであることまで確かめること。負例は確認ごとに独立したデータで行うこと (Task 1 Step 2、PR #3 指摘9)。
 - 値を変えない更新: 記録がある項目に、頻度を同じ値で PATCH しても拒否されないこと。画面の名前変更などで PostgREST が同値を送っても壊れないため (Task 1 の検証 `同じ頻度での更新は通る`)。
 - 記録があるフィールドの再有効化: 一度無効にしたフィールドを再び有効にできること (Task 1 の検証 `記録があるフィールドの有効/無効は切り替えられる`)。
@@ -431,7 +431,7 @@ git commit -m "feat: 値のない記録を履歴に「記録あり」と出す (
 ```ts
 // 入力欄の pattern 属性に渡す値。ブラウザは v フラグで解釈するため、ハイフンをエスケープする
 export const KEY_INPUT_PATTERN = "[a-z0-9_\\-]+";
-// 前後の空白を除き、^[a-z0-9_-]+$ に合えばその値を返す。合わなければ Error を投げる
+// 入力のまま ^[a-z0-9_-]+$ に合えばその値を返す (前後の空白も除かない)。合わなければ Error を投げる
 export function parseKey(raw: string): string;
 ```
 
@@ -473,7 +473,7 @@ export function nextFieldSortOrder(fields: Pick<RecordField, "sort_order">[]): n
 
 エラーメッセージ (テストで完全一致を確かめる):
 - 表示名が空 (前後の空白を除いて): `表示名を入力してください`
-- キーが (前後の空白を除いて) `^[a-z0-9_-]+$` に合わない: `キーは半角英小文字・数字・_・- で入力してください` (`parseKey` が投げる。項目キーでも同じ)
+- キーが (入力のまま) `^[a-z0-9_-]+$` に合わない: `キーは半角英小文字・数字・_・- で入力してください` (`parseKey` が投げる。項目キーでも同じ)
 - 下限が有限の数でない: `下限は数値で入力してください` / 上限も同様に `上限は数値で入力してください`
 - 下限 > 上限: `下限は上限以下にしてください`
 - 文字数の上限が1以上2147483647以下の整数でない: `文字数の上限は1以上2147483647以下の整数で入力してください`
@@ -483,7 +483,7 @@ export function nextFieldSortOrder(fields: Pick<RecordField, "sort_order">[]): n
 `keyRules.test.ts` に次を書く (PR #3 指摘7)。
 
 - `accepts lowercase, digits, underscore and hyphen`: `"a-b_1"` → `"a-b_1"`
-- `trims surrounding spaces`: `" pages "` → `"pages"`
+- `rejects surrounding spaces like the input pattern`: `" pages "` と `"pages "` で、キーのメッセージの `Error` が投げられる。`new RegExp(`^(?:${KEY_INPUT_PATTERN})$`, "v")` も同じ2つに合わない (ブラウザの `pattern` と共通関数が同じ入力を受け入れること。PR #3 再レビュー指摘7′)
 - `rejects uppercase, blank and other characters`: `"Pages"`、`""`、`"  "`、`"a b"`、`"ページ"` で、キーのメッセージの `Error` が投げられる
 - `input pattern accepts the same keys under the v flag`: `new RegExp(`^(?:${KEY_INPUT_PATTERN})$`, "v")` が文法エラーにならず、`"a-b_1"` に合い、`"Pages"` に合わない (ブラウザの `pattern` と同じ解釈で確かめる)
 
@@ -508,7 +508,7 @@ Expected: モジュールが見つからず FAIL。
 
 - [ ] **Step 3: `keyRules.ts` と `buildFieldInsert.ts` を実装する**
 
-- `parseKey` は `raw.trim()` を `/^[a-z0-9_-]+$/` で確かめる (JS の通常の正規表現なので、ここではエスケープは要らない)。
+- `parseKey` は `raw` を前後の空白を除かずに `/^[a-z0-9_-]+$/` で確かめる (JS の通常の正規表現なので、ここではエスケープは要らない)。
 - `buildFieldInsert` のキーは `parseKey` を通す。数値・点数のときだけ下限・上限・単位・集約を読み、テキストのときだけ文字数上限を読む。それ以外は null / `"none"`。
 - 数値の解釈は `Number(text.trim())` で、`Number.isFinite` でないものを不正とする (空白だけは未入力)。`Number.isNaN` では `1e309` や `Infinity` が通り、JSON にすると `null` に化けるため (PR #3 指摘7)。
 - 文字数の上限は `Number.isInteger(n) && n >= 1 && n <= 2147483647` を満たすものだけ通す (DB の列が `integer` のため)。
