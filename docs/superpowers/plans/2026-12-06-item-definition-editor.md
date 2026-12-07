@@ -33,6 +33,8 @@
 - 1日1回の項目で任意の「はい / いいえ」を外して保存し直す: 送信値にそのフィールドが含まれず、`save_record` によって以前の「はい」が消えること (Task 2 のテスト `omits optional boolean when unchecked`)。照合で断られないこと (Task 1B の検証 `任意の「はい / いいえ」を外すと値が消える`)。
 - ロックのあとで読む: `save_record` の頻度の分岐と構成の照合は、ロックを取ったあとに読んだ値で行うこと。保存と定義の変更のどちらが先でも、定義と記録が食い違わないこと (Task 1B の検証 `保存が先なら定義の変更は拒否される` / `定義の変更が先なら新しい頻度で保存される`)。
 - 古い画面からの保存: 読み込んだあとでフィールドを再有効化すると、古い構成での保存が断られ、過去の値が残ること (Task 1B の検証 `再有効化のあとは古い構成での保存が断られる`)。
+- 値のない記録の履歴: フィールドが0個の項目の記録が、履歴に項目名と「記録あり」で出ること。値のある記録と同じ日に混ざっても「記録あり」を足さないこと (Task 2B のテスト)。
+- 詳細画面の読み込みの失敗: 定義の取得に失敗したときに「項目が見つかりません」と出さないこと。保存後の取り直しの失敗は、保存の失敗と区別して出すこと (Task 4 Step 4)。
 
 ---
 
@@ -51,6 +53,8 @@
 | `src/features/records/api.ts` / `useTodayRecords.ts` / `RecordItemCard.tsx` | 保存時に、読み込んだ有効フィールドの ID を渡す | 変更 |
 | `src/features/records/buildSaveValues.ts` | 任意の「はい / いいえ」はチェック時だけ送る | 変更 |
 | `src/features/records/buildSaveValues.test.ts` | 上記のテスト | 新規 |
+| `src/features/records/buildHistoryCards.ts` | 値のない記録を履歴に「記録あり」と出す | 変更 |
+| `src/features/records/buildHistoryCards.test.ts` | 上記のテスト (既存のテストの期待値を書き換える) | 変更 |
 | `src/features/record-items/buildFieldInsert.ts` | フィールド追加フォームの検証と insert 値の組み立て、表示名・単位の正規化、並び順の採番 | 新規 |
 | `src/features/record-items/buildFieldInsert.test.ts` | 上記のテスト | 新規 |
 | `src/features/record-items/api.ts` | 項目作成の簡素化、名前変更、フィールド追加・表示変更・有効切替 | 変更 |
@@ -331,6 +335,50 @@ git commit -m "feat: 任意の「はい/いいえ」はチェックしたとき�
 
 ---
 
+## Task 2B: 値のない記録を履歴に「記録あり」と出す (PR #3 指摘5)
+
+Task 2 の直後に行う。PR #3 のレビューで足した Task で、既存の Task 番号を変えないために 2B とする。背景と方針は、設計書の「履歴への影響」のとおり。フィールドが0個の項目の記録は、いまは履歴に出ない。`buildItemSummaries` が表示する値のない項目を飛ばし (`if (entries.length === 0) continue;`)、表示する項目がなければ日付のカードも落とすため。履歴の RPC は値のない記録も `fields: []` で返しているので、直すのは組み立てだけ。
+
+**Files:**
+- Modify: `src/features/records/buildHistoryCards.ts` (`buildItemSummaries`)
+- Test: `src/features/records/buildHistoryCards.test.ts`
+
+**Interfaces:**
+- Consumes: `buildHistoryCards(rows: HistoryRecordRow[]): HistoryDayCard[]` (既存、シグネチャは変えない)。
+- Produces: なし (振る舞いの変更のみ)。値のない項目の要約は `{ itemId, itemName, lines: ["記録あり"] }`。
+
+- [ ] **Step 1: 失敗するテストを書く**
+
+既存のヘルパー `row` / `field` を使う。既存のテスト `値が空のフィールドは行を出さず、全て空なら項目を出さない` は、名前を `値が一つもない記録は項目名と「記録あり」を出す` に変え、期待値を次のとおり書き換える。ほかに3件を足す。
+
+- `値が一つもない記録は項目名と「記録あり」を出す`: `item_id: "out"`・`item_name: "外出"`・`fields: []` の1行 → カード1枚、`items` が `[{ itemId: "out", itemName: "外出", lines: ["記録あり"] }]`
+- `値のない項目と値のある項目が同じ日にあれば両方出す`: 同じ日に、値のある `外出` (`done` = true) と、値のない架空の項目 `読書` (`item_id: "reading"`、`fields: []`) → 1枚のカードに、`外出` の `["はい"]` と `読書` の `["記録あり"]` が、行の出現順で並ぶ
+- `同じ日の同じ項目で値のない記録が複数あっても「記録あり」は1行`: `読書` の値のない記録2件 (`record_id` だけ違う) → `lines` が `["記録あり"]`
+- `同じ日の同じ項目に値のある記録があれば「記録あり」を足さない`: `読書` の値のない記録1件と、`pages` = 10 (number、`unit: "p"`) の記録1件 → `lines` が `["10p"]`。未入力の任意の「はい / いいえ」を「いいえ」と表示しないことも、この場面で `lines` に `いいえ` が含まれないことで確かめる
+
+- [ ] **Step 2: テストが失敗することを確かめる**
+
+Run: `npx vitest run src/features/records/buildHistoryCards.test.ts`
+Expected: 値のない記録を含む3件 (`値が一つもない記録は…` / `値のない項目と値のある項目が…` / `…「記録あり」は1行`) が FAIL。
+
+- [ ] **Step 3: `buildItemSummaries` を直す**
+
+`if (entries.length === 0) continue;` をやめ、`entries.length === 0` なら `lines` を `["記録あり"]` にする。表示文字列は定数 `RECORDED_WITHOUT_VALUES = "記録あり"` として置く。`buildHistoryCards` の「項目がなければカードを出さない」分岐は、値のない記録も項目として出るようになるため、空の日 (行がない日) にしか当たらなくなる。分岐はそのまま残す。直した箇所のコメントに、フィールド0個の項目や何も入力しなかった記録でも「記録したこと」を見せるため、と1行書く。
+
+- [ ] **Step 4: テストが通ることを確かめる**
+
+Run: `npx vitest run src/features/records/buildHistoryCards.test.ts`
+Expected: 全件 PASS (既存の7件と、書き換え・追加の4件)。
+
+- [ ] **Step 5: コミットする**
+
+```bash
+git add src/features/records/buildHistoryCards.ts src/features/records/buildHistoryCards.test.ts
+git commit -m "feat: 値のない記録を履歴に「記録あり」と出す (PR #3 指摘5)"
+```
+
+---
+
 ## Task 3: フィールド追加の入力検証と insert 値の組み立て
 
 **Files:**
@@ -442,34 +490,48 @@ export async function setFieldActive(fieldId: string, isActive: boolean): Promis
 - Produces (`useRecordItems` の戻り値に追加):
 
 ```ts
+loaded: boolean; // 一度でも定義の取得に成功したら true (PR #3 指摘8)
 renameItem: (itemId: string, name: string) => Promise<void>;
 addField: (itemId: string, values: NewFieldValues) => Promise<void>;
 updateFieldDisplay: (fieldId: string, label: string, unit: string | null) => Promise<void>;
 toggleFieldActive: (fieldId: string) => Promise<void>;
 ```
 
-いずれも書き込み後に `reload()` する (既存の `toggleActive` と同じ形)。
+いずれも書き込み後に `reload()` する (既存の `toggleActive` と同じ形)。書き込みが失敗したら Error を投げ (呼び出し側がその場に表示する)、取り直しが失敗したら投げずに `error` に入れる (既存の `reload()` のまま)。
 
 - [ ] **Step 1: `api.ts` と `useRecordItems.ts` に上の関数を追加する**
 
 `renameItem` は前後の空白を除き、空なら `項目名を入力してください` の Error を投げる。
 
+`useRecordItems` に状態 `loaded` (初期値 false) を足し、`reload()` で取得に成功したときに true にする。失敗では false に戻さない。これで、詳細画面は「初回の読み込みの失敗 (`!loaded && error`)」と「保存後の取り直しの失敗 (`loaded && error`)」を区別できる。既存の `/items` 画面は `loaded` を使わないので変えない。
+
 - [ ] **Step 2: `NewFieldForm.tsx` を作る**
 
-Props は `{ onSubmit: (values: NewFieldValues) => Promise<void> }`。状態は `NewFieldForm` 型で持ち、送信時に `buildFieldInsert` を通す。種類が `number` / `score` のときだけ下限・上限・単位・集約 (`なし` / `合計`) を、`text` のときだけ文字数の上限を表示する。成功したら `initialNewFieldForm` に戻す。エラーと送信中の扱いは既存の `NewRecordItemForm` と同じ (メッセージ表示、送信中はボタン無効)。種類の選択肢の表示名は既存どおり `はい / いいえ`・`数値`・`テキスト`・`点数`。
+Props は `{ onSubmit: (values: NewFieldValues) => Promise<void> }`。状態は `NewFieldForm` 型で持ち、送信時に `buildFieldInsert` を通す。種類が `number` / `score` のときだけ下限・上限・単位・集約 (`なし` / `合計`) を、`text` のときだけ文字数の上限を表示する。成功したら `initialNewFieldForm` に戻す。エラーと送信中の扱いは既存の `NewRecordItemForm` と同じ (メッセージ表示、送信中はボタン無効)。送信中は `onSubmit` の完了までで、`addField` は取り直しまで待つので、取り直しが終わるまで押せない (PR #3 指摘8 の二重送信の防止)。種類の選択肢の表示名は既存どおり `はい / いいえ`・`数値`・`テキスト`・`点数`。
 
 - [ ] **Step 3: `FieldTable.tsx` を作る**
 
 Props は `{ fields: RecordField[]; onSaveDisplay: (fieldId: string, label: string, unit: string | null) => Promise<void>; onToggleActive: (fieldId: string) => Promise<void> }`。列は 表示名 (入力欄) / キー / 種類 / 必須 / 範囲 / 文字数 / 単位 (数値・点数のみ入力欄) / 集約 / 状態 / 操作 (`保存`・`無効にする` または `有効にする`)。保存時に `normalizeFieldDisplay` を通し、エラーは行の下に出す。無効なフィールドの行には既存の `inactive` クラスを付ける。フィールドが0個なら `フィールドはありません。` と表示する。
 
+二重送信の防止 (PR #3 指摘8): 処理中の行の ID を状態に持ち、`onSaveDisplay` / `onToggleActive` の完了 (成功・失敗とも、`finally`) まで、その行の `保存` と切り替えのボタンを両方とも `disabled` にする。ほかの行のボタンは押せるままにする。
+
 - [ ] **Step 4: `RecordItemDetailPage.tsx` を作る**
 
-`useParams` の `id` と `useRecordItems()` の `items` から項目を探す。読み込み後に見つからなければ `項目が見つかりません。` と `/items` へのリンクを出す。見つかれば、`/items` へ戻るリンク、名前の入力欄と `名前を保存`、キーと頻度の表示 (`(作成後は変更できません)` を添える)、`FieldTable`、次の注記、`NewFieldForm` を並べる。
+`useParams` の `id` と `useRecordItems()` の `items` から項目を探す。表示は `useRecordItems()` の `loading` / `loaded` / `error` で次のとおり分ける (PR #3 指摘8)。どの場合も `/items` へのリンクを出す。
+
+| 状態 | 表示 |
+|---|---|
+| `loading` | `読み込み中…` |
+| `!loaded && error` (初回の読み込みの失敗) | `項目を読み込めませんでした。画面を読み込み直してください。` と `error` の内容。「項目が見つかりません」は出さない |
+| `loaded` で項目がない | `項目が見つかりません。` |
+| `loaded` で項目がある | 下の本体。`error` があれば (保存後の取り直しの失敗)、本体の上に `保存しましたが、最新の状態を読み込めませんでした。画面を読み込み直してください。` と `error` の内容を出す。本体は取り直しの前の内容のまま |
+
+本体は、`/items` へ戻るリンク、名前の入力欄と `名前を保存`、キーと頻度の表示 (`(作成後は変更できません)` を添える)、`FieldTable`、次の注記、`NewFieldForm` を並べる。`名前を保存` は、`renameItem` の完了 (`finally`) まで `disabled` にする。別のタブとの同時更新は後勝ちとし、版の照合はしない (設計書のとおり)。
 
 注記の文言 (そのまま使う):
 
 ```text
-作成後に変えられるのは、フィールドの表示名と単位だけです。単位は表記の言い換えにだけ使ってください (例: グラム → g)。意味を変えたいときは、新しいフィールドを追加して、古いフィールドを無効にしてください。古いフィールドの値を引き継ぎたいときは、SQL で行ってください。
+作成後に変えられるのは、フィールドの表示名と単位だけです。単位を変えると、過去の記録の履歴にも新しい単位が付きます。表記の言い換え (例: グラム → g) にだけ使ってください。意味を変えたいときは、新しいフィールドを追加して、古いフィールドを無効にしてください。古いフィールドの値を引き継ぎたいときは、SQL で行ってください。
 ```
 
 - [ ] **Step 5: 型・lint・テストを通す**
@@ -538,12 +600,12 @@ git commit -m "feat: 項目は名前・キー・頻度で作り、詳細画面�
 - Modify: `docs/reviews/database-design-review.md` (「2. 記録済み定義の意味を変える更新を禁止する」の対応候補)
 
 **Interfaces:**
-- Consumes: Task 1〜5 (1B を含む) の成果。
+- Consumes: Task 1〜5 (1B・2B を含む) の成果。
 - Produces: なし。
 
 - [ ] **Step 1: README を更新する**
 
-未実装の行を「記録項目の削除、フィールドの削除・並べ替え、作成後の種類・必須・範囲・集約の変更」に改める。記録項目管理の説明に、作成後に変えられる範囲 (項目名、フィールドの表示名・単位)、意味を変えたいときの手順 (新しいフィールドを追加して古いものを無効化)、値の引き継ぎは SQL で行うこと、任意の「はい / いいえ」はチェックしたときだけ記録されること、記録がある定義の頻度・種類・キーの変更は DB が拒否することを書く。
+未実装の行を「記録項目の削除、フィールドの削除・並べ替え、作成後の種類・必須・範囲・集約の変更」に改める。記録項目管理の説明に、作成後に変えられる範囲 (項目名、フィールドの表示名・単位)、単位の変更は過去の記録の履歴にも反映されるため表記の言い換えに使うこと (言い換えかどうかは利用者が判断する)、意味を変えたいときの手順 (新しいフィールドを追加して古いものを無効化)、値の引き継ぎは SQL で行うこと、任意の「はい / いいえ」はチェックしたときだけ記録されること、記録がある定義の頻度・種類・キーの変更は DB が拒否することを書く。
 
 - [ ] **Step 2: 設計レビューの P0-2 を更新する**
 
@@ -567,9 +629,12 @@ git commit -m "docs: 項目定義の編集範囲と P0-2 の対応状況を記�
 
 - 架空の項目「読書」(`reading`、1日1回) を作ると、詳細画面へ移る。
 - 詳細画面で、数値のフィールド (下限0・単位 `p`・集約 合計) と任意の「はい / いいえ」とテキスト (文字数上限100) を追加できる。種類を切り替えると、対象外の入力欄が消える。
-- 表示名と単位を変更でき、一覧と記録画面に反映される。
+- 表示名を変更でき、一覧と記録画面に反映される。
+- 単位を変更でき、詳細画面と履歴に反映される (一覧と記録画面は単位を表示しない)。
+- 名前の保存、行の保存、有効・無効の切り替え、フィールドの追加のボタンは、押してから処理が終わるまで押せない。
 - フィールドを無効にすると記録画面から消え、有効に戻すと再び出る。
 - 記録画面で、任意の「はい / いいえ」をチェックして保存すると履歴に出て、外して保存し直すと消える。
+- フィールドが0個の架空の項目 (「水分補給」`hydration`、1日に複数回) を作って記録画面で保存すると、履歴に「水分補給」と「記録あり」が出る。
 - 記録画面を開いたまま、別のタブの詳細画面でその項目のフィールドを無効化または再有効化し、元のタブで保存すると、「項目の設定が変わりました。画面を読み込み直してから保存してください」と出て保存されない。読み込み直すと保存できる。
 - 存在しない id (`/items/00000000-0000-0000-0000-000000000000`) を開くと「項目が見つかりません。」と出る。
 
