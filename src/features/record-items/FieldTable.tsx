@@ -30,7 +30,7 @@ export function FieldTable({ fields, onSaveDisplay, onToggleActive }: Props) {
     Record<string, { label: string; unit: string }>
   >({});
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
 
   if (fields.length === 0) {
     return <p>フィールドはありません。</p>;
@@ -50,13 +50,17 @@ export function FieldTable({ fields, onSaveDisplay, onToggleActive }: Props) {
     action: () => Promise<void>,
   ) => {
     setError(fieldId, null);
-    setBusyId(fieldId);
+    setBusyIds((prev) => new Set(prev).add(fieldId));
     try {
       await action();
     } catch (err) {
       setError(fieldId, err instanceof Error ? err.message : failureMessage);
     } finally {
-      setBusyId(null);
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(fieldId);
+        return next;
+      });
     }
   };
 
@@ -103,7 +107,7 @@ export function FieldTable({ fields, onSaveDisplay, onToggleActive }: Props) {
             };
             const isNumeric =
               field.value_type === "number" || field.value_type === "score";
-            const busy = busyId === field.id;
+            const busy = busyIds.has(field.id);
             const rows = [
               <tr key={field.id} className={field.is_active ? "" : "inactive"}>
                 <td>
@@ -111,12 +115,13 @@ export function FieldTable({ fields, onSaveDisplay, onToggleActive }: Props) {
                     type="text"
                     aria-label="表示名"
                     value={draft.label}
-                    onChange={(e) =>
-                      setDrafts({
-                        ...drafts,
-                        [field.id]: { ...draft, label: e.target.value },
-                      })
-                    }
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setDrafts((prev) => ({
+                        ...prev,
+                        [field.id]: { ...draft, label: value },
+                      }));
+                    }}
                   />
                 </td>
                 <td>{field.field_key}</td>
@@ -132,12 +137,13 @@ export function FieldTable({ fields, onSaveDisplay, onToggleActive }: Props) {
                       type="text"
                       aria-label="単位"
                       value={draft.unit}
-                      onChange={(e) =>
-                        setDrafts({
-                          ...drafts,
-                          [field.id]: { ...draft, unit: e.target.value },
-                        })
-                      }
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setDrafts((prev) => ({
+                          ...prev,
+                          [field.id]: { ...draft, unit: value },
+                        }));
+                      }}
                     />
                   ) : null}
                 </td>
