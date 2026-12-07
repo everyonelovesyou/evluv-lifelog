@@ -4,7 +4,7 @@
 
 **Goal:** DB が表せる項目の形をすべて画面から作れるようにし (項目は名前・キー・頻度で作成し、詳細画面 `/items/:id` でフィールドを1つずつ追加する)、記録済み定義の意味が変わる更新を DB で拒否する。
 
-**Architecture:** DB はトリガー2つ (`record_items` / `record_fields` の `before update`) を足すマイグレーションで、記録がある定義の意味変更を拒否する。もう1本のマイグレーションで、保存と定義の変更を行ロックで直列化し、`save_record` に画面が読み込んだフィールド構成の照合を足す (PR #3 指摘1・3)。フロントは入力検証と insert 値の組み立てを純粋関数に切り出して vitest で固め、Supabase への書き込みはすべて1回の insert / update で完結させる。記録画面は `buildSaveValues` の「はい / いいえ」の扱いと、保存時に読み込んだ有効フィールドの ID を渡すことだけを変える。
+**Architecture:** DB はトリガー4つを足すマイグレーションで、記録がある定義の意味変更 (`record_items` / `record_fields` の `before update`) と、記録側からの付け替え (`records` / `record_values` の `before update`、PR #3 指摘2) を拒否する。もう1本のマイグレーションで、保存と定義の変更を行ロックで直列化し、`save_record` に画面が読み込んだフィールド構成の照合を足す (PR #3 指摘1・3)。フロントは入力検証と insert 値の組み立てを純粋関数に切り出して vitest で固め、Supabase への書き込みはすべて1回の insert / update で完結させる。記録画面は `buildSaveValues` の「はい / いいえ」の扱いと、保存時に読み込んだ有効フィールドの ID を渡すことだけを変える。
 
 **Tech Stack:** React 19 + TypeScript + Vite + react-router-dom 7 / Supabase (PostgreSQL・PostgREST・RLS) / vitest / biome / Python 標準ライブラリ (DB 検証スクリプト) / Node.js + `pg` (2接続を操る同時実行の検証)
 
@@ -29,6 +29,7 @@
 - 0 や空白だけの入力: 下限 `"0"` は有効な値として送られ、空白だけ `"  "` は未入力 (null) として扱われること (Task 3 のテスト `keeps zero as a bound` / `treats blank bounds as null`)。
 - 値を変えない更新: 記録がある項目に、頻度を同じ値で PATCH しても拒否されないこと。画面の名前変更などで PostgREST が同値を送っても壊れないため (Task 1 の検証 `同じ頻度での更新は通る`)。
 - 記録があるフィールドの再有効化: 一度無効にしたフィールドを再び有効にできること (Task 1 の検証 `記録があるフィールドの有効/無効は切り替えられる`)。
+- 付け替えの拒否と日次の再保存: 記録の項目、値の記録・フィールドの付け替えは拒否されるが、1日1回の項目を同じ日に保存し直す通常の操作は通ること (Task 1 の検証 `値は別のフィールドへ移せない` / `1日1回の記録は同じ日に保存し直せる`)。
 - 1日1回の項目で任意の「はい / いいえ」を外して保存し直す: 送信値にそのフィールドが含まれず、`save_record` によって以前の「はい」が消えること (Task 2 のテスト `omits optional boolean when unchecked`)。照合で断られないこと (Task 1B の検証 `任意の「はい / いいえ」を外すと値が消える`)。
 - ロックのあとで読む: `save_record` の頻度の分岐と構成の照合は、ロックを取ったあとに読んだ値で行うこと。保存と定義の変更のどちらが先でも、定義と記録が食い違わないこと (Task 1B の検証 `保存が先なら定義の変更は拒否される` / `定義の変更が先なら新しい頻度で保存される`)。
 - 古い画面からの保存: 読み込んだあとでフィールドを再有効化すると、古い構成での保存が断られ、過去の値が残ること (Task 1B の検証 `再有効化のあとは古い構成での保存が断られる`)。
@@ -39,7 +40,7 @@
 
 | ファイル | 役割 | 操作 |
 |---|---|---|
-| `supabase/migrations/<timestamp>_guard_recorded_definition_changes.sql` | 記録済み定義の意味変更を拒否するトリガー | 新規 (`npm run db:migration guard_recorded_definition_changes`) |
+| `supabase/migrations/<timestamp>_guard_recorded_definition_changes.sql` | 記録済み定義の意味変更と、記録側からの付け替えを拒否するトリガー | 新規 (`npm run db:migration guard_recorded_definition_changes`) |
 | `scripts/p0-2/check_definition_guard.py` | トリガーの検証 (ローカル専用) | 新規 |
 | `supabase/migrations/<timestamp>_serialize_record_saves.sql` | 保存と定義の変更の直列化、`save_record` のフィールド構成の照合 | 新規 (`npm run db:migration serialize_record_saves`) |
 | `scripts/p0-2/check_save_contract.py` | フィールド構成の照合の検証 (ローカル専用) | 新規 |
@@ -67,18 +68,23 @@
 
 ## Task 1: 記録済み定義の意味変更を DB で拒否する
 
+記録側からの付け替えの拒否 (PR #3 指摘2) も、同じマイグレーションと検証スクリプトで行う。背景と方針は、設計書の「DB: 意味が変わる変更の拒否」「DB: 記録側からの付け替えの拒否」のとおり。
+
 **Files:**
 - Create: `supabase/migrations/<timestamp>_guard_recorded_definition_changes.sql`
 - Create: `scripts/p0-2/check_definition_guard.py`
 
 **Interfaces:**
-- Consumes: `scripts/p1/local_api.py` の `Checker`, `new_user`, `load_ids`, `save`, `patch`, `insert` (シグネチャは同ファイルのとおり。`patch(token, table, row_id, values) -> (status, body)`、`expect_error(name, status, body, expected_message)` は message の部分一致)。
+- Consumes: `scripts/p1/local_api.py` の `Checker`, `new_user`, `load_ids`, `save`, `patch`, `insert`, `request` (シグネチャは同ファイルのとおり。`patch(token, table, row_id, values) -> (status, body)`、`expect_error(name, status, body, expected_message)` は message の部分一致)。
 - Produces: 次の例外メッセージ (日本語、部分一致で検証される)。
   - `record_items.frequency`: `記録がある項目の頻度は変更できません`
   - `record_items.item_key`: `記録がある項目のキーは変更できません`
   - `record_fields.value_type`: `記録があるフィールドの種類は変更できません。新しいフィールドを追加してください`
   - `record_fields.field_key`: `記録があるフィールドのキーは変更できません`
   - `record_fields.item_id`: `記録があるフィールドは別の項目へ移せません`
+  - `records.item_id`: `記録は別の項目へ移せません`
+  - `record_values.record_id`: `値は別の記録へ移せません`
+  - `record_values.field_id`: `値は別のフィールドへ移せません`
 
 - [ ] **Step 1: ローカル Supabase を起動する**
 
@@ -103,11 +109,17 @@ Expected: 起動済みまたは起動完了の表示。失敗したらフォー�
 | 記録がない項目の頻度とキーは変えられる | `insert` した架空の項目 `reading` (multiple、記録なし) の `frequency` と `item_key` を変更 | 200 |
 | 記録がないフィールドの種類とキーは変えられる | `reading` に `insert` したフィールド (number) の `value_type` と `field_key` を変更 | 200 |
 | 値のないフィールドの種類は変えられる | `alcohol` に任意の text フィールド `memo2` を `insert` し、`amount` だけで1件 `save` した後、`memo2` の `value_type` を `number` に PATCH | 200 |
+| 記録は別の項目へ移せない | `alcohol` の記録 (1件目) の `item_id` を `outing` の id に PATCH | 記録の項目のメッセージで拒否 |
+| 値は別の記録へ移せない | `alcohol` の1件目の記録の `amount` の値の `record_id` を、2件目の記録の id に PATCH (同じ項目の中なので、既存の所属確認には掛からない) | 値の記録のメッセージで拒否 |
+| 値は別のフィールドへ移せない | `outing` に任意の text フィールド `note2` を `insert`。`outing` を `done` = true・`note` = 「メモ」で `save` し、`note` の値の `field_id` を `note2` の id に PATCH (同じ項目・同じ種類なので、既存の所属確認と種類の確認には掛からない) | 値のフィールドのメッセージで拒否 |
+| 1日1回の記録は同じ日に保存し直せる | 上の `outing` の記録と同じ日に、`done` = true・`note` = 「メモ2」で `save` し直す | 200、1回目と同じ記録 ID。`note` の値が「メモ2」 |
+
+値の id と中身は `request("GET", f"/rest/v1/record_values?select=id,field_id,value_text&record_id=eq.{record_id}", token=token)` で取る。
 
 - [ ] **Step 3: マイグレーションがない状態で実行し、失敗を確かめる**
 
 Run: `python scripts/p0-2/check_definition_guard.py`
-Expected: 「〜は変えられない」の5件が NG (更新が通ってしまう)、終了コード1。
+Expected: 期待が「拒否」の8件 (「〜は変えられない」「〜へ移せない」) が NG (更新が通ってしまう)、終了コード1。
 
 - [ ] **Step 4: マイグレーションを書く**
 
@@ -117,6 +129,9 @@ Expected: 「〜は変えられない」の5件が NG (更新が通ってしま�
 - `public.guard_recorded_field_changes()` returns trigger、同じ設定。`value_type` / `field_key` / `item_id` のいずれかが変わり、かつ `exists (select 1 from public.record_values where field_id = old.id)` のとき、該当するメッセージで拒否。
 - `create trigger guard_recorded_item_changes before update on public.record_items for each row execute function public.guard_recorded_item_changes();` と、`record_fields` 側の同様のトリガー。
 - 各関数に `comment on function` で目的 (P0-2: 記録済み定義の意味変更の禁止。意味を変えたいときは新しいフィールドを作る) を書く。
+- `public.guard_record_reassign()` returns trigger、同じ設定。`new.item_id is distinct from old.item_id` のとき、記録の有無を問わず `records.item_id` のメッセージで拒否。`create trigger guard_record_reassign before update on public.records ...`。
+- `public.guard_record_value_reassign()` returns trigger、同じ設定。`record_id` / `field_id` のどちらかが変わったとき、該当するメッセージで拒否。`create trigger guard_record_value_reassign before update on public.record_values ...`。
+- この2つの関数の `comment on function` には、目的 (PR #3 指摘2: 記録側から所属を付け替えて、定義のガードを外すことを防ぐ。付け直したいときは記録し直して元を消す) を書く。
 
 - [ ] **Step 5: DB を作り直して適用する**
 
@@ -137,7 +152,7 @@ Expected: まとめの全 Step が OK。
 
 ```bash
 git add supabase/migrations/*_guard_recorded_definition_changes.sql scripts/p0-2/check_definition_guard.py
-git commit -m "feat: 記録がある定義の意味が変わる更新を DB で拒否する (P0-2)"
+git commit -m "feat: 記録がある定義の意味が変わる更新と、記録側からの付け替えを DB で拒否する (P0-2)"
 ```
 
 ---
