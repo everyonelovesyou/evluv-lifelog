@@ -273,7 +273,7 @@ Expected: どちらも NG があり、終了コード1 (`p_field_ids` を受け�
 `npm run db:migration serialize_record_saves` でファイルを作り、次を定義する。
 
 - `save_record`:
-  - `drop function public.save_record(uuid, date, jsonb, timestamptz);` で旧シグネチャを消す。
+  - `drop function public.save_record(uuid, date, jsonb, timestamptz);` で旧シグネチャを消す。例外だけを投げる関数としても残さない (本番の画面の切替は Task 6 Step 9。PR #3 3巡目指摘13)。
   - 新しいシグネチャ (Interfaces のとおり) で作り直す。本体は `20261107131505_protect_history_from_definition_delete.sql` の `save_record` を写し、次だけ変える。
     1. `p_field_ids is null` なら `raise exception 'p_field_ids is required'`。
     2. 入口の項目の読み取りを `select * into v_item from public.record_items where id = p_item_id for share;` にする。`not found` と無効の判定は従来どおり。
@@ -739,7 +739,7 @@ PR は新しく作らない。設計と計画のレビューに使った draft P
 1. ユーザーに push の許可を求め、許可を得てから `git push origin feature/item-definition-editor` をする。
 2. PR #3 の本文を、実装を含む内容 (Task ごとのコミット、検証の結果、画面確認の実施記録、マージで本番にマイグレーション2本が適用されること) に書き換える案をユーザーに見せ、許可を得てから `gh pr edit 3 --body-file <本文のファイル>` で更新する。
 3. draft を外してよいかをユーザーに尋ね、許可を得てから `gh pr ready 3` をする。
-4. マージはユーザーが行う。マージの前に Step 7 を済ませる。
+4. マージはユーザーが行う。マージの前に Step 7 を済ませる。あわせて、本番の記録画面で入力途中の内容があれば、マージの前に保存しておくようユーザーに伝える (マージで旧 `save_record` が消えると、新しい画面に切り替わるまで保存できず、再読み込みで入力途中の内容が消えるため。Step 9、PR #3 3巡目指摘13)。
 
 - [ ] **Step 7: マージ前に、本番の既存データの件数を確かめる**
 
@@ -789,7 +789,7 @@ Expected: 6行すべて `n` が0。
 4. `gh run view <run-id> --log` の「Migrations after push」の出力で、この PR の2本 (`*_guard_recorded_definition_changes` / `*_serialize_record_saves`) の Remote 欄が埋まっていることを読む。出力が長いので、必要な部分だけを読む。
 5. 「Commit regenerated types」の結果を読む。Task 1B で型を再生成してあるので、`types unchanged` が期待。`committed` なら、`git fetch origin develop` のあと `git diff origin/develop~1 origin/develop -- src/types/database.ts` で差分を読み、ユーザーに報告する。
 
-完了条件 (すべて満たしたら、この PR の作業は完了):
+完了条件 (すべて満たしたら、Step 9 の画面の切替に進む):
 
 - run の結果が `success` で、ジョブ `verify-empty-db` と `deploy` (本番適用) がどちらも `success`。
 - 「Migrations after push」で、この PR の2本が本番に適用済み。
@@ -797,3 +797,16 @@ Expected: 6行すべて `n` が0。
 - 型が `unchanged`、または `committed` の差分をユーザーが確かめた。
 
 結果は PR #3 にコメントで残す (投稿の前にユーザーの許可を得る)。満たさない条件があれば、フォールバックせずにユーザーに報告する。
+
+- [ ] **Step 9: 本番の画面を新しい `save_record` に切り替える (PR #3 3巡目指摘13)**
+
+Task 1B のマイグレーションは、旧シグネチャ `save_record(uuid, date, jsonb, timestamptz)` を消す。本番に適用されると、`p_field_ids` を送らない現行の画面と、開いたままのタブからの保存は、関数が見つからずに失敗する。旧タブの画面は「保存に失敗しました」としか出さない (エラーを `Error` に包み直す修正は新しい画面にしか入らないため。PR #3 3巡目指摘15)。個人利用のため、切替のあいだの短い保存の停止は許容し、旧シグネチャは残さない。
+
+フロントエンドの配信の仕組みは、このリポジトリの中にない (デプロイのワークフローが行うのは、DB の適用、型の再生成、ビルドの確認まで)。配信はユーザーが行う。次の順で進める。
+
+1. DB への適用を確かめる: Step 8 の完了条件を満たしていること。満たしていなければ、先に進まない。
+2. 新しい画面を配信する: ユーザーに、マージ後の `develop` の画面を本番で使えるようにしてもらう。
+3. 開いていたタブを読み込み直す: 本番の記録画面を開いたままのタブ (別の端末を含む) を、ユーザーにすべて読み込み直してもらう。
+4. 本番の画面から保存できることを確かめる: ユーザーに、読み込み直した本番の記録画面から1件保存してもらい、成功すること、履歴に出ることを確かめてもらう。保存した記録が試しのものなら、そのまま残すか消すかはユーザーが決める (エージェントは本番のデータに触れない)。
+
+4 で保存が失敗したら、フォールバックせずに、表示されたメッセージとともにユーザーと対処を決める。結果 (各手順の OK / NG と実施日) は、Step 8 の結果と一緒に PR #3 にコメントで残す (投稿の前にユーザーの許可を得る)。この Step まで済んだら、この PR の作業は完了とする。
