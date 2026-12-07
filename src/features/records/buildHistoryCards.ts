@@ -7,6 +7,7 @@ import type {
 
 const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"] as const;
 const TEXT_MAX = 40;
+const RECORDED_WITHOUT_VALUES = "記録あり";
 
 // recorded_on ("YYYY-MM-DD") をローカル日付として曜日に変換する。
 // new Date(string) の UTC パースずれを避けるため各要素から構築する。
@@ -103,12 +104,14 @@ function buildItemSummaries(dayRows: HistoryRecordRow[]): HistoryItemSummary[] {
   for (const itemId of order) {
     const rows = byItem.get(itemId) as HistoryRecordRow[];
     const entries = buildFieldEntries(rows);
-    if (entries.length === 0) continue;
+    // フィールド0個の項目や何も入力しなかった記録でも「記録したこと」を見せる
     // 表示フィールド数でラベル有無を判定
     const lines =
-      entries.length === 1
-        ? [entries[0].text]
-        : entries.map((e) => `${e.label}: ${e.text}`);
+      entries.length === 0
+        ? [RECORDED_WITHOUT_VALUES]
+        : entries.length === 1
+          ? [entries[0].text]
+          : entries.map((e) => `${e.label}: ${e.text}`);
     summaries.push({ itemId, itemName: rows[0].item_name, lines });
   }
   return summaries;
