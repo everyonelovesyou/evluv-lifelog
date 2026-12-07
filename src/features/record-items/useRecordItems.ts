@@ -1,30 +1,46 @@
 import { useCallback, useEffect, useState } from "react";
 import type { RecordItemWithFields } from "../../types/app";
 import {
+  addField as addFieldApi,
   createItem,
   fetchAllItemsWithFields,
   type NewItemInput,
+  renameItem as renameItemApi,
+  setFieldActive,
   setItemActive,
   swapSortOrder,
+  updateFieldDisplay as updateFieldDisplayApi,
 } from "./api";
+import type { NewFieldValues } from "./buildFieldInsert";
 
 type RecordItemsState = {
   items: RecordItemWithFields[];
   loading: boolean;
+  loaded: boolean;
   error: string | null;
   addItem: (input: NewItemInput) => Promise<void>;
   toggleActive: (itemId: string) => Promise<void>;
   moveItem: (itemId: string, direction: "up" | "down") => Promise<void>;
+  renameItem: (itemId: string, name: string) => Promise<void>;
+  addField: (itemId: string, values: NewFieldValues) => Promise<void>;
+  updateFieldDisplay: (
+    fieldId: string,
+    label: string,
+    unit: string | null,
+  ) => Promise<void>;
+  toggleFieldActive: (fieldId: string) => Promise<void>;
 };
 
 export function useRecordItems(): RecordItemsState {
   const [items, setItems] = useState<RecordItemWithFields[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
       setItems(await fetchAllItemsWithFields());
+      setLoaded(true);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "読み込みに失敗しました");
@@ -67,5 +83,55 @@ export function useRecordItems(): RecordItemsState {
     [items, reload],
   );
 
-  return { items, loading, error, addItem, toggleActive, moveItem };
+  const renameItem = useCallback(
+    async (itemId: string, name: string) => {
+      await renameItemApi(itemId, name);
+      await reload();
+    },
+    [reload],
+  );
+
+  const addField = useCallback(
+    async (itemId: string, values: NewFieldValues) => {
+      const item = items.find((i) => i.id === itemId);
+      if (!item) throw new Error("項目が見つかりません");
+      await addFieldApi(item, values);
+      await reload();
+    },
+    [items, reload],
+  );
+
+  const updateFieldDisplay = useCallback(
+    async (fieldId: string, label: string, unit: string | null) => {
+      await updateFieldDisplayApi(fieldId, label, unit);
+      await reload();
+    },
+    [reload],
+  );
+
+  const toggleFieldActive = useCallback(
+    async (fieldId: string) => {
+      const field = items
+        .flatMap((i) => i.record_fields)
+        .find((f) => f.id === fieldId);
+      if (!field) return;
+      await setFieldActive(fieldId, !field.is_active);
+      await reload();
+    },
+    [items, reload],
+  );
+
+  return {
+    items,
+    loading,
+    loaded,
+    error,
+    addItem,
+    toggleActive,
+    moveItem,
+    renameItem,
+    addField,
+    updateFieldDisplay,
+    toggleFieldActive,
+  };
 }

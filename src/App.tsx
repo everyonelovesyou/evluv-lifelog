@@ -3,6 +3,7 @@ import { Layout } from "./components/Layout";
 import { AuthProvider, useAuth } from "./features/auth/AuthProvider";
 import { HistoryPage } from "./pages/HistoryPage";
 import { LoginPage } from "./pages/LoginPage";
+import { RecordItemDetailPage } from "./pages/RecordItemDetailPage";
 import { RecordItemsPage } from "./pages/RecordItemsPage";
 import { SignUpPage } from "./pages/SignUpPage";
 import { TodayPage } from "./pages/TodayPage";
@@ -25,6 +26,7 @@ export default function App() {
             <Route path="/" element={<TodayPage />} />
             <Route path="/history" element={<HistoryPage />} />
             <Route path="/items" element={<RecordItemsPage />} />
+            <Route path="/items/:id" element={<RecordItemDetailPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

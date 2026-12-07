@@ -1,4 +1,5 @@
 import { supabase } from "../../lib/supabase/client";
+import { toError } from "../../lib/supabase/toError";
 import type {
   Frequency,
   RecordItem,
@@ -6,6 +7,7 @@ import type {
   ValueType,
 } from "../../types/app";
 import type { Database } from "../../types/database";
+import { type NewFieldValues, nextFieldSortOrder } from "./buildFieldInsert";
 
 type RecordFieldInsert =
   Database["public"]["Tables"]["record_fields"]["Insert"];
@@ -115,4 +117,56 @@ export async function swapSortOrder(
     .update({ sort_order: a.sort_order })
     .eq("id", b.id);
   if (errorB) throw errorB;
+}
+
+export async function renameItem(itemId: string, name: string): Promise<void> {
+  const trimmed = name.trim();
+  if (trimmed === "") throw new Error("項目名を入力してください");
+  const { error } = await supabase
+    .from("record_items")
+    .update({ name: trimmed })
+    .eq("id", itemId);
+  if (error) throw toError(error);
+}
+
+export async function addField(
+  item: RecordItemWithFields,
+  values: NewFieldValues,
+): Promise<void> {
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError) throw toError(userError);
+  const user = userData.user;
+  if (!user) throw new Error("ログインしていません");
+
+  const { error } = await supabase.from("record_fields").insert({
+    ...values,
+    item_id: item.id,
+    user_id: user.id,
+    sort_order: nextFieldSortOrder(item.record_fields),
+  });
+  if (error) throw toError(error);
+}
+
+// label と unit を1回の update で変える
+export async function updateFieldDisplay(
+  fieldId: string,
+  label: string,
+  unit: string | null,
+): Promise<void> {
+  const { error } = await supabase
+    .from("record_fields")
+    .update({ label, unit })
+    .eq("id", fieldId);
+  if (error) throw toError(error);
+}
+
+export async function setFieldActive(
+  fieldId: string,
+  isActive: boolean,
+): Promise<void> {
+  const { error } = await supabase
+    .from("record_fields")
+    .update({ is_active: isActive })
+    .eq("id", fieldId);
+  if (error) throw toError(error);
 }
