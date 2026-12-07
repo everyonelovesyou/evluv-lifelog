@@ -27,6 +27,8 @@
 
 - 種類を数値から切り替えたとき: フォームで「数値」にして下限・単位・集約を入れた後に「テキスト」へ切り替えると、隠れた入力値が送信に残りうる。送信値では対象外の種類の設定が null / `none` になること (Task 3 のテスト `drops numeric settings when value type is text`)。
 - 0 や空白だけの入力: 下限 `"0"` は有効な値として送られ、空白だけ `"  "` は未入力 (null) として扱われること (Task 3 のテスト `keeps zero as a bound` / `treats blank bounds as null`)。
+- 範囲の端の入力: `1e309` のように無限大になる下限・上限は不正とし、文字数の上限は `2147483647` まで通して `2147483648` を断ること (Task 3 のテスト `rejects bounds that overflow to infinity` / `accepts max length up to the integer limit`)。
+- 項目キーの書式: 項目キーも送信時に `parseKey` で確かめること。入力欄の `pattern` は `v` フラグで文法エラーにならない形であること (Task 3 のテスト `input pattern accepts the same keys under the v flag`、Task 5 Step 2)。
 - 値を変えない更新: 記録がある項目に、頻度を同じ値で PATCH しても拒否されないこと。画面の名前変更などで PostgREST が同値を送っても壊れないため (Task 1 の検証 `同じ頻度での更新は通る`)。
 - 記録があるフィールドの再有効化: 一度無効にしたフィールドを再び有効にできること (Task 1 の検証 `記録があるフィールドの有効/無効は切り替えられる`)。
 - 付け替えの拒否と日次の再保存: 記録の項目、値の記録・フィールドの付け替えは拒否されるが、1日1回の項目を同じ日に保存し直す通常の操作は通ること (Task 1 の検証 `値は別のフィールドへ移せない` / `1日1回の記録は同じ日に保存し直せる`)。
@@ -55,6 +57,8 @@
 | `src/features/records/buildSaveValues.test.ts` | 上記のテスト | 新規 |
 | `src/features/records/buildHistoryCards.ts` | 値のない記録を履歴に「記録あり」と出す | 変更 |
 | `src/features/records/buildHistoryCards.test.ts` | 上記のテスト (既存のテストの期待値を書き換える) | 変更 |
+| `src/features/record-items/keyRules.ts` | 項目とフィールドで共通のキーの確かめ、入力欄の `pattern` の値 | 新規 |
+| `src/features/record-items/keyRules.test.ts` | 上記のテスト | 新規 |
 | `src/features/record-items/buildFieldInsert.ts` | フィールド追加フォームの検証と insert 値の組み立て、表示名・単位の正規化、並び順の採番 | 新規 |
 | `src/features/record-items/buildFieldInsert.test.ts` | 上記のテスト | 新規 |
 | `src/features/record-items/api.ts` | 項目作成の簡素化、名前変更、フィールド追加・表示変更・有効切替 | 変更 |
@@ -381,13 +385,26 @@ git commit -m "feat: 値のない記録を履歴に「記録あり」と出す (
 
 ## Task 3: フィールド追加の入力検証と insert 値の組み立て
 
+キーの確かめは項目とフィールドで共通にするため、`keyRules.ts` に分ける (PR #3 指摘7)。項目キーでの利用は Task 5 で行う。
+
 **Files:**
+- Create: `src/features/record-items/keyRules.ts`
+- Test: `src/features/record-items/keyRules.test.ts`
 - Create: `src/features/record-items/buildFieldInsert.ts`
 - Test: `src/features/record-items/buildFieldInsert.test.ts`
 
 **Interfaces:**
 - Consumes: `ValueType`, `HistoryAggregation`, `RecordField` (`src/types/app.ts`)。
-- Produces:
+- Produces (`keyRules.ts`):
+
+```ts
+// 入力欄の pattern 属性に渡す値。ブラウザは v フラグで解釈するため、ハイフンをエスケープする
+export const KEY_INPUT_PATTERN = "[a-z0-9_\\-]+";
+// 前後の空白を除き、^[a-z0-9_-]+$ に合えばその値を返す。合わなければ Error を投げる
+export function parseKey(raw: string): string;
+```
+
+- Produces (`buildFieldInsert.ts`):
 
 ```ts
 // フォームの生の入力 (数値系も文字列のまま持つ)
@@ -425,12 +442,19 @@ export function nextFieldSortOrder(fields: Pick<RecordField, "sort_order">[]): n
 
 エラーメッセージ (テストで完全一致を確かめる):
 - 表示名が空 (前後の空白を除いて): `表示名を入力してください`
-- キーが `^[a-z0-9_-]+$` に合わない: `キーは半角英小文字・数字・_・- で入力してください`
-- 下限が数値でない: `下限は数値で入力してください` / 上限も同様に `上限は数値で入力してください`
+- キーが (前後の空白を除いて) `^[a-z0-9_-]+$` に合わない: `キーは半角英小文字・数字・_・- で入力してください` (`parseKey` が投げる。項目キーでも同じ)
+- 下限が有限の数でない: `下限は数値で入力してください` / 上限も同様に `上限は数値で入力してください`
 - 下限 > 上限: `下限は上限以下にしてください`
-- 文字数の上限が1以上の整数でない: `文字数の上限は1以上の整数で入力してください`
+- 文字数の上限が1以上2147483647以下の整数でない: `文字数の上限は1以上2147483647以下の整数で入力してください`
 
 - [ ] **Step 1: 失敗するテストを書く**
+
+`keyRules.test.ts` に次を書く (PR #3 指摘7)。
+
+- `accepts lowercase, digits, underscore and hyphen`: `"a-b_1"` → `"a-b_1"`
+- `trims surrounding spaces`: `" pages "` → `"pages"`
+- `rejects uppercase, blank and other characters`: `"Pages"`、`""`、`"  "`、`"a b"`、`"ページ"` で、キーのメッセージの `Error` が投げられる
+- `input pattern accepts the same keys under the v flag`: `new RegExp(`^(?:${KEY_INPUT_PATTERN})$`, "v")` が文法エラーにならず、`"a-b_1"` に合い、`"Pages"` に合わない (ブラウザの `pattern` と同じ解釈で確かめる)
 
 `buildFieldInsert.test.ts` に次を書く (フォームは `{ ...initialNewFieldForm, ...overrides }` で作る)。
 
@@ -440,27 +464,33 @@ export function nextFieldSortOrder(fields: Pick<RecordField, "sort_order">[]): n
 - `drops numeric settings when value type is text`: `valueType: "text", minValue: "1", unit: "p", historyAggregation: "sum", maxLength: "100"` → `min_value: null, max_value: null, unit: null, history_aggregation: "none", max_length: 100`
 - `drops max length when value type is boolean`: `valueType: "boolean", maxLength: "100", isRequired: true` → `max_length: null, is_required: true`
 - 各エラーメッセージ: 表示名 `"  "`、キー `"Pages"`、下限 `"abc"`、上限 `"x"`、下限 `"10"` 上限 `"1"`、文字数 `"0"` と `"1.5"` で、上のメッセージの `Error` が投げられる
+- `rejects bounds that overflow to infinity` (PR #3 指摘7): 下限 `"1e309"`・`"Infinity"`、上限 `"-1e309"` で、それぞれ下限・上限のメッセージの `Error` が投げられる
+- `accepts max length up to the integer limit` (PR #3 指摘7): 文字数 `"2147483647"` → `max_length: 2147483647`。`"2147483648"` は文字数のメッセージの `Error`
+- `uses parseKey for field key`: キー `" pages "` → `field_key: "pages"`
 - `normalizeFieldDisplay trims label and nulls blank unit`: `(" メモ ", " ")` → `{ label: "メモ", unit: null }`。`("  ", "g")` は `表示名を入力してください`
 - `nextFieldSortOrder`: `[]` → 1、`[{ sort_order: 2 }, { sort_order: 5 }]` → 6
 
 - [ ] **Step 2: テストが失敗することを確かめる**
 
-Run: `npx vitest run src/features/record-items/buildFieldInsert.test.ts`
+Run: `npx vitest run src/features/record-items/keyRules.test.ts src/features/record-items/buildFieldInsert.test.ts`
 Expected: モジュールが見つからず FAIL。
 
-- [ ] **Step 3: `buildFieldInsert.ts` を実装する**
+- [ ] **Step 3: `keyRules.ts` と `buildFieldInsert.ts` を実装する**
 
-数値・点数のときだけ下限・上限・単位・集約を読み、テキストのときだけ文字数上限を読む。それ以外は null / `"none"`。数値の解釈は `Number(text.trim())` で `Number.isNaN` を不正とする (空白だけは未入力)。
+- `parseKey` は `raw.trim()` を `/^[a-z0-9_-]+$/` で確かめる (JS の通常の正規表現なので、ここではエスケープは要らない)。
+- `buildFieldInsert` のキーは `parseKey` を通す。数値・点数のときだけ下限・上限・単位・集約を読み、テキストのときだけ文字数上限を読む。それ以外は null / `"none"`。
+- 数値の解釈は `Number(text.trim())` で、`Number.isFinite` でないものを不正とする (空白だけは未入力)。`Number.isNaN` では `1e309` や `Infinity` が通り、JSON にすると `null` に化けるため (PR #3 指摘7)。
+- 文字数の上限は `Number.isInteger(n) && n >= 1 && n <= 2147483647` を満たすものだけ通す (DB の列が `integer` のため)。
 
 - [ ] **Step 4: テストが通ることを確かめる**
 
-Run: `npx vitest run src/features/record-items/buildFieldInsert.test.ts`
+Run: `npx vitest run src/features/record-items/keyRules.test.ts src/features/record-items/buildFieldInsert.test.ts`
 Expected: 全件 PASS。
 
 - [ ] **Step 5: コミットする**
 
 ```bash
-git add src/features/record-items/buildFieldInsert.ts src/features/record-items/buildFieldInsert.test.ts
+git add src/features/record-items/keyRules.ts src/features/record-items/keyRules.test.ts src/features/record-items/buildFieldInsert.ts src/features/record-items/buildFieldInsert.test.ts
 git commit -m "feat: フィールド追加の入力検証と insert 値の組み立てを追加"
 ```
 
@@ -574,6 +604,11 @@ export async function createItem(input: NewItemInput): Promise<string>; // recor
 - [ ] **Step 2: `NewRecordItemForm.tsx` を名前・キー・頻度だけにする**
 
 値の種類・値のラベル・メモの入力欄と初期値を削る。Props を `{ onSubmit: (input: NewItemInput) => Promise<void> }` のまま保つ。
+
+項目キーの確かめ (PR #3 指摘7):
+
+- キーの入力欄の `pattern="[a-z0-9_-]+"` を `pattern={KEY_INPUT_PATTERN}` に替える (Task 3 の `keyRules.ts`)。今の値はブラウザが `v` フラグで解釈して文法エラーになり、無視されている。
+- 送信時に、`onSubmit` を呼ぶ前に `parseKey(form.itemKey)` を通し、その戻り値を `itemKey` として渡す。投げられたら、既存の `catch` がそのメッセージを表示する。ブラウザの `pattern` は補助で、こちらを正とする。
 
 - [ ] **Step 3: 一覧に詳細へのリンク列を足し、作成後に詳細画面へ移す**
 
