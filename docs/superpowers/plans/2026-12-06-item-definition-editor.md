@@ -497,7 +497,7 @@ export function nextFieldSortOrder(fields: Pick<RecordField, "sort_order">[]): n
 - 各エラーメッセージ: 表示名 `"  "`、キー `"Pages"`、下限 `"abc"`、上限 `"x"`、下限 `"10"` 上限 `"1"`、文字数 `"0"` と `"1.5"` で、上のメッセージの `Error` が投げられる
 - `rejects bounds that overflow to infinity` (PR #3 指摘7): 下限 `"1e309"`・`"Infinity"`、上限 `"-1e309"` で、それぞれ下限・上限のメッセージの `Error` が投げられる
 - `accepts max length up to the integer limit` (PR #3 指摘7): 文字数 `"2147483647"` → `max_length: 2147483647`。`"2147483648"` は文字数のメッセージの `Error`
-- `uses parseKey for field key`: キー `" pages "` → `field_key: "pages"`
+- `uses parseKey for field key`: キー `"pages"` → `field_key: "pages"`。キー `" pages "` は、キーのメッセージの `Error` が投げられる (フィールドの作成でも前後の空白を拒否する。PR #3 再レビュー指摘14)
 - `normalizeFieldDisplay trims label and nulls blank unit`: `(" メモ ", " ")` → `{ label: "メモ", unit: null }`。`("  ", "g")` は `表示名を入力してください`
 - `nextFieldSortOrder`: `[]` → 1、`[{ sort_order: 2 }, { sort_order: 5 }]` → 6
 
