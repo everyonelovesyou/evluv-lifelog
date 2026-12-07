@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - 作業ブランチは `feature/item-definition-editor` (`develop` から作成済み)。コミットはエージェントが行う。push は、そのたびにユーザーの許可を得てからエージェントが行う。
-- `develop` への取り込みは PR を経由する。PR の作成はユーザーの許可を得てから行い、マージはユーザーが行う。PR のマージで `develop` が更新されると、マイグレーションが本番へ適用される。
+- `develop` への取り込みは、設計と計画のレビューに使った既存の draft PR #3 を経由する (新しい PR は作らない)。PR の本文の更新と draft の解除はユーザーの許可を得てから行い、マージはユーザーが行う。PR のマージで `develop` が更新されると、マイグレーションが本番へ適用される。
 - ローカル Supabase の起動・停止 (`npm run db:start` / `npm run db:stop`) と `npm run db:reset` はエージェントが行ってよい。それ以外の docker CLI の直接操作はユーザーに依頼する。
 - DB は `text + CHECK` の流儀 (enum は使わない)。関数は `set search_path = ''` を付ける。トリガー関数は `security definer` にしない。
 - テーブルの形は変えない。`save_record` の引数追加 (Task 1B) に伴い、`src/types/database.ts` を `npm run db:types` で再生成する。それ以外の再生成は不要。
@@ -29,6 +29,7 @@
 - 0 や空白だけの入力: 下限 `"0"` は有効な値として送られ、空白だけ `"  "` は未入力 (null) として扱われること (Task 3 のテスト `keeps zero as a bound` / `treats blank bounds as null`)。
 - 範囲の端の入力: `1e309` のように無限大になる下限・上限は不正とし、文字数の上限は `2147483647` まで通して `2147483648` を断ること (Task 3 のテスト `rejects bounds that overflow to infinity` / `accepts max length up to the integer limit`)。
 - 項目キーの書式: 項目キーも送信時に `parseKey` で確かめること。入力欄の `pattern` は `v` フラグで文法エラーにならない形であること (Task 3 のテスト `input pattern accepts the same keys under the v flag`、Task 5 Step 2)。
+- 合否は結果で判定する: 「通る」の確認は、返った1行の `id` と列の値で判定し、何も更新されない `[]` を成功と数えないこと。「拒否」の確認は、拒否のあとに元の値のままであることまで確かめること。負例は確認ごとに独立したデータで行うこと (Task 1 Step 2、PR #3 指摘9)。
 - 値を変えない更新: 記録がある項目に、頻度を同じ値で PATCH しても拒否されないこと。画面の名前変更などで PostgREST が同値を送っても壊れないため (Task 1 の検証 `同じ頻度での更新は通る`)。
 - 記録があるフィールドの再有効化: 一度無効にしたフィールドを再び有効にできること (Task 1 の検証 `記録があるフィールドの有効/無効は切り替えられる`)。
 - 付け替えの拒否と日次の再保存: 記録の項目、値の記録・フィールドの付け替えは拒否されるが、1日1回の項目を同じ日に保存し直す通常の操作は通ること (Task 1 の検証 `値は別のフィールドへ移せない` / `1日1回の記録は同じ日に保存し直せる`)。
@@ -101,33 +102,40 @@ Expected: 起動済みまたは起動完了の表示。失敗したらフォー�
 
 - [ ] **Step 2: 検証スクリプトを書く**
 
-`scripts/p0-2/check_definition_guard.py` を `scripts/p1/step5_delete_protection.py` と同じ形 (`run() -> Checker`、`__main__` で summary と終了コード) で書く。`local_api` は `sys.path.insert(0, <このファイルから見た ../p1>)` で読み込む。`new_user("p0-2")` で新しいユーザーを作り、確認する場面は次のとおり (名前はそのまま Checker の表示名にする)。
+`scripts/p0-2/check_definition_guard.py` を `scripts/p1/step5_delete_protection.py` と同じ形 (`run() -> Checker`、`__main__` で summary と終了コード) で書く。`local_api` は `sys.path.insert(0, <このファイルから見た ../p1>)` で読み込む。`new_user("p0-2")` で新しいユーザーを作り、確認する場面は下の表のとおり (名前はそのまま Checker の表示名にする)。
 
-| 確認名 | 操作 | 期待 |
-|---|---|---|
-| 記録がある項目の頻度は変えられない | `alcohol` に1件 `save` した後、`frequency` を `daily` に PATCH | 頻度のメッセージで拒否 |
-| 記録がある項目のキーは変えられない | 同 `item_key` を `alcohol_x` に PATCH | 項目キーのメッセージで拒否 |
-| 同じ頻度での更新は通る | 同 `frequency` を `multiple` (現在値) に PATCH | 200 |
-| 記録がある項目の名前は変えられる | 同 `name` を変更 | 200 |
-| 記録があるフィールドの種類は変えられない | `amount` の `value_type` を `score` に PATCH | 種類のメッセージで拒否 |
-| 記録があるフィールドのキーは変えられない | `amount` の `field_key` を `amount_x` に PATCH | フィールドキーのメッセージで拒否 |
-| 記録があるフィールドは別の項目へ移せない | `amount` の `item_id` を `outing` の id に PATCH | 所属項目のメッセージで拒否 |
-| 記録があるフィールドの表示名と単位は変えられる | `amount` の `label` と `unit` を変更 | 200 |
-| 記録があるフィールドの有効/無効は切り替えられる | `amount` の `is_active` を false → true | どちらも 200 |
-| 記録がない項目の頻度とキーは変えられる | `insert` した架空の項目 `reading` (multiple、記録なし) の `frequency` と `item_key` を変更 | 200 |
-| 記録がないフィールドの種類とキーは変えられる | `reading` に `insert` したフィールド (number) の `value_type` と `field_key` を変更 | 200 |
-| 値のないフィールドの種類は変えられる | `alcohol` に任意の text フィールド `memo2` を `insert` し、`amount` だけで1件 `save` した後、`memo2` の `value_type` を `number` に PATCH | 200 |
-| 記録は別の項目へ移せない | `alcohol` の記録 (1件目) の `item_id` を `outing` の id に PATCH | 記録の項目のメッセージで拒否 |
-| 値は別の記録へ移せない | `alcohol` の1件目の記録の `amount` の値の `record_id` を、2件目の記録の id に PATCH (同じ項目の中なので、既存の所属確認には掛からない) | 値の記録のメッセージで拒否 |
-| 値は別のフィールドへ移せない | `outing` に任意の text フィールド `note2` を `insert`。`outing` を `done` = true・`note` = 「メモ」で `save` し、`note` の値の `field_id` を `note2` の id に PATCH (同じ項目・同じ種類なので、既存の所属確認と種類の確認には掛からない) | 値のフィールドのメッセージで拒否 |
-| 1日1回の記録は同じ日に保存し直せる | 上の `outing` の記録と同じ日に、`done` = true・`note` = 「メモ2」で `save` し直す | 200、1回目と同じ記録 ID。`note` の値が「メモ2」 |
+合否の判定は次の規則で行う (PR #3 指摘9)。
 
-値の id と中身は `request("GET", f"/rest/v1/record_values?select=id,field_id,value_text&record_id=eq.{record_id}", token=token)` で取る。
+- データは確認ごとに独立させる。各確認は、その確認のためだけに `insert` した架空の項目 (名前「読書A」・キー `reading_a` のように、表の英字を付ける) を使い、初期3項目や、ほかの確認のデータを使わない。マイグレーションがない状態で更新が通ってしまっても、ほかの確認の前提が変わらないようにするため。
+- 架空の項目のフィールドは、表に断りがなければ任意の number `pages` (単位 `p`) を1つ持つ。
+- 「拒否」の確認: `expect_error` でメッセージを確かめたうえで、対象の行を `request("GET", ...)` で読み直し、変えようとした列が元の値のままであることを `check` で確かめる。
+- 「通る」の確認: status 200 だけでは OK にしない。`patch` は `return=representation` で更新後の行を返すので、返った行がちょうど1行で、その `id` が対象の行の id で、変えた列が新しい値であることを確かめる。RLS などで対象が見えず、何も更新されないとき (`[]` が返る) を成功と数えないため。
+- 値の id と中身は `request("GET", f"/rest/v1/record_values?select=id,record_id,field_id,value_text,value_number&record_id=eq.{record_id}", token=token)` で取る。
+
+| 確認名 | 準備 (この確認だけのデータ) | 操作 | 期待 |
+|---|---|---|---|
+| 記録がある項目の頻度は変えられない | 項目 A (multiple)。`pages` = 1 で1件記録 | A の `frequency` を `daily` に PATCH | 頻度のメッセージで拒否。A の `frequency` は `multiple` のまま |
+| 記録がある項目のキーは変えられない | 項目 B (multiple)。1件記録 | B の `item_key` を `reading_b_x` に PATCH | 項目キーのメッセージで拒否。キーは `reading_b` のまま |
+| 記録があるフィールドの種類は変えられない | 項目 C (multiple)。`pages` = 1 で1件記録 | C の `pages` の `value_type` を `score` に PATCH | 種類のメッセージで拒否。`number` のまま |
+| 記録があるフィールドのキーは変えられない | 項目 D (multiple)。`pages` = 1 で1件記録 | D の `pages` の `field_key` を `pages_x` に PATCH | フィールドキーのメッセージで拒否。`pages` のまま |
+| 記録があるフィールドは別の項目へ移せない | 項目 E (multiple)。`pages` = 1 で1件記録。移し先の項目 F (記録なし) | E の `pages` の `item_id` を F の id に PATCH | 所属項目のメッセージで拒否。`item_id` は E のまま |
+| 記録は別の項目へ移せない | 項目 G (multiple)。`pages` = 1 で1件記録。移し先の項目 H (記録なし) | G の記録の `item_id` を H の id に PATCH | 記録の項目のメッセージで拒否。記録の `item_id` は G のまま |
+| 値は別の記録へ移せない | 項目 I (multiple)。`pages` = 1 と `pages` = 2 で2件記録 | 1件目の値の `record_id` を2件目の記録の id に PATCH (同じ項目の中なので、既存の所属確認には掛からない) | 値の記録のメッセージで拒否。値の `record_id` は1件目のまま |
+| 値は別のフィールドへ移せない | 項目 J (daily)。フィールドは任意の text `note` と `note2`。`note` = 「メモ」で1件記録 | 値の `field_id` を `note2` の id に PATCH (同じ項目・同じ種類なので、既存の所属確認と種類の確認には掛からない) | 値のフィールドのメッセージで拒否。値の `field_id` は `note` のまま |
+| 同じ頻度での更新は通る | 項目 K (multiple)。1件記録 | K の `frequency` を `multiple` (現在値) に PATCH | 1行が返り、`id` が K、`frequency` が `multiple` |
+| 記録がある項目の名前は変えられる | 項目 K | K の `name` を「読書K2」に PATCH | 1行が返り、`id` が K、`name` が「読書K2」 |
+| 記録があるフィールドの表示名と単位は変えられる | 項目 K の `pages` | `label` を「頁数」、`unit` を「ページ」に PATCH | 1行が返り、`id` が `pages`、`label` と `unit` が新しい値 |
+| 記録があるフィールドの有効/無効は切り替えられる | 項目 K の `pages` | `is_active` を false に、続けて true に PATCH | どちらも1行が返り、`is_active` がそれぞれ false・true |
+| 記録がない項目の頻度とキーは変えられる | 項目 L (multiple、記録なし) | L の `frequency` を `daily`、`item_key` を `reading_l_x` に PATCH | 1行が返り、`id` が L、2列が新しい値 |
+| 記録がないフィールドの種類とキーは変えられる | 項目 L の `pages` | `value_type` を `score`、`field_key` を `pages_x` に PATCH | 1行が返り、2列が新しい値 |
+| 値のないフィールドの種類は変えられる | 項目 M (multiple)。フィールドは `pages` と任意の text `memo`。`pages` = 1 だけで1件記録 | `memo` の `value_type` を `number` に PATCH | 1行が返り、`value_type` が `number` |
+| 値のないフィールドは別の項目へ移せる | 項目 N (multiple)。フィールドは `pages` と任意の text `memo`。`pages` = 1 だけで1件記録。移し先の項目 P (記録なし、フィールドなし) | `memo` の `item_id` を P の id に PATCH | 1行が返り、`item_id` が P (PR #3 指摘9。ガードは値の有無で判定するため、値がなければ移せる) |
+| 1日1回の記録は同じ日に保存し直せる | 項目 O (daily)。フィールドは任意の text `note`。`note` = 「メモ」で1件記録 | 同じ日に `note` = 「メモ2」で `save` し直す | 200、1回目と同じ記録 ID。その記録の値は `note` の「メモ2」の1件だけ |
 
 - [ ] **Step 3: マイグレーションがない状態で実行し、失敗を確かめる**
 
 Run: `python scripts/p0-2/check_definition_guard.py`
-Expected: 期待が「拒否」の8件 (「〜は変えられない」「〜へ移せない」) が NG (更新が通ってしまう)、終了コード1。
+Expected: 期待が「拒否」の8場面 (「〜は変えられない」「〜へ移せない」) で、メッセージの確認と、元の値のままかの確認の両方が NG (更新が通ってしまう)。「通る」の9場面は OK。終了コード1。
 
 - [ ] **Step 4: マイグレーションを書く**
 
@@ -315,6 +323,8 @@ git commit -m "feat: 保存と定義の変更を直列化し、保存時にフ�
 - `sends required boolean as true when checked`: 必須・`true` → `[{ field_id: "f1", value_bool: true }]`
 - `sends optional boolean only when checked`: 任意・`true` → `[{ field_id: "f1", value_bool: true }]`
 - `omits optional boolean when unchecked`: 任意・`false` と `undefined` のどちらでも → `[]`
+
+このテストが確かめるのは「送らない」ことまで。送らなかった結果、DB で以前の値が消え、同じ記録 ID が残ることは、Task 1B の検証 `任意の「はい / いいえ」を外すと値が消える` で確かめる (PR #3 指摘9)。
 
 - [ ] **Step 2: テストが失敗することを確かめる**
 
@@ -601,6 +611,12 @@ export async function createItem(input: NewItemInput): Promise<string>; // recor
 
 `createItem` からフィールドの insert と `RecordFieldInsert` の利用を取り除き (使われなくなった型の別名は消す)、insert した項目の `id` を返す。`sort_order` の採番は現状のまま。
 
+使われなくなる import も消す (PR #3 指摘11)。`tsconfig.app.json` の `noUnusedLocals: true` により、残すと `npm run build` が止まるため。
+
+- `src/features/record-items/api.ts`: `import type { Database } from "../../types/database";` の行と、`../../types/app` からの import の `ValueType`。
+- `src/features/record-items/NewRecordItemForm.tsx` (Step 2): `../../types/app` からの import の `ValueType`。
+- ほかにも使われなくなったものがあれば、Step 4 の `npm run build` が指すので、合わせて消す。
+
 - [ ] **Step 2: `NewRecordItemForm.tsx` を名前・キー・頻度だけにする**
 
 値の種類・値のラベル・メモの入力欄と初期値を削る。Props を `{ onSubmit: (input: NewItemInput) => Promise<void> }` のまま保つ。
@@ -633,9 +649,10 @@ git commit -m "feat: 項目は名前・キー・頻度で作り、詳細画面�
 **Files:**
 - Modify: `README.md` (「現時点で未実装の内容」の「記録項目の名前変更・削除、フィールド定義の編集UI」の行と、記録項目管理の説明)
 - Modify: `docs/reviews/database-design-review.md` (「2. 記録済み定義の意味を変える更新を禁止する」の対応候補)
+- Modify: `docs/superpowers/plans/2026-12-06-item-definition-editor.md` (この計画。末尾に「実施記録」を足す。PR #3 指摘12)
 
 **Interfaces:**
-- Consumes: Task 1〜5 (1B・2B を含む) の成果。
+- Consumes: Task 1〜5 (1B・2B を含む) の成果。既存の draft PR #3 (`feature/item-definition-editor` → `develop`)。
 - Produces: なし。
 
 - [ ] **Step 1: README を更新する**
@@ -660,9 +677,10 @@ git commit -m "docs: 項目定義の編集範囲と P0-2 の対応状況を記�
 
 - [ ] **Step 5: ユーザーに画面での確認を依頼する**
 
-ローカルの Supabase を起動したまま、ユーザーに `npm --prefix ~/Personal/develop/evluv-lifelog run dev` で次を確かめてもらう。結果はこの計画の末尾に「実施記録」として書き、コミットする。
+ローカルの Supabase を起動したまま、ユーザーに `npm --prefix ~/Personal/develop/evluv-lifelog run dev` で次を確かめてもらう。
 
 - 架空の項目「読書」(`reading`、1日1回) を作ると、詳細画面へ移る。
+- 項目名を変更でき、一覧と記録画面に反映される。
 - 詳細画面で、数値のフィールド (下限0・単位 `p`・集約 合計) と任意の「はい / いいえ」とテキスト (文字数上限100) を追加できる。種類を切り替えると、対象外の入力欄が消える。
 - 表示名を変更でき、一覧と記録画面に反映される。
 - 単位を変更でき、詳細画面と履歴に反映される (一覧と記録画面は単位を表示しない)。
@@ -672,7 +690,79 @@ git commit -m "docs: 項目定義の編集範囲と P0-2 の対応状況を記�
 - フィールドが0個の架空の項目 (「水分補給」`hydration`、1日に複数回) を作って記録画面で保存すると、履歴に「水分補給」と「記録あり」が出る。
 - 記録画面を開いたまま、別のタブの詳細画面でその項目のフィールドを無効化または再有効化し、元のタブで保存すると、「項目の設定が変わりました。画面を読み込み直してから保存してください」と出て保存されない。読み込み直すと保存できる。
 - 存在しない id (`/items/00000000-0000-0000-0000-000000000000`) を開くと「項目が見つかりません。」と出る。
+- 他人の項目の id を開くと「項目が見つかりません。」と出る。id は、検証スクリプトが作ったユーザー (例: `p0-2`) の項目を、ローカルの Studio (`http://127.0.0.1:54323`) の `record_items` から控える (PR #3 指摘9)。
+- 一覧で無効にした項目も、一覧のリンクから詳細画面を開け、名前の変更・フィールドの追加・フィールドの無効化ができる (PR #3 指摘9)。
+- 同じ項目にすでにあるキーでフィールドを追加しようとすると、エラーが表示され、追加されない (PR #3 指摘9)。
 
-- [ ] **Step 6: PR の作成と push の許可を求める**
+結果 (場面ごとの OK / NG と、NG ならその様子) を、この計画の末尾に「## 実施記録」の節として足し、次のとおりコミットする (PR #3 指摘12)。
 
-ユーザーに、作業ブランチの push と `develop` への PR の作成の許可を求める。マージで本番にマイグレーションが適用されることを添える。マージはユーザーが行う。
+```bash
+git add docs/superpowers/plans/2026-12-06-item-definition-editor.md
+git commit -m "docs: 項目定義の編集画面の画面確認の実施記録を追加"
+```
+
+- [ ] **Step 6: push して、既存の draft PR #3 を更新する**
+
+PR は新しく作らない。設計と計画のレビューに使った draft PR #3 (`feature/item-definition-editor` → `develop`) に、実装を積む (PR #3 指摘12)。
+
+1. ユーザーに push の許可を求め、許可を得てから `git push origin feature/item-definition-editor` をする。
+2. PR #3 の本文を、実装を含む内容 (Task ごとのコミット、検証の結果、画面確認の実施記録、マージで本番にマイグレーション2本が適用されること) に書き換える案をユーザーに見せ、許可を得てから `gh pr edit 3 --body-file <本文のファイル>` で更新する。
+3. draft を外してよいかをユーザーに尋ね、許可を得てから `gh pr ready 3` をする。
+4. マージはユーザーが行う。マージの前に Step 7 を済ませる。
+
+- [ ] **Step 7: マージ前に、本番の既存データの件数を確かめる**
+
+今回のトリガーは既存の不整合を直さない。また、ガードは親子の所有者の一致を前提にしている (設計書「DB: 意味が変わる変更の拒否」、PR #3 指摘4)。さらに、本番には SQL で足した項目があり、初期3項目にない任意の「はい / いいえ」があるかもしれない。その `false` の値は、新しい画面で1日1回の記録を保存し直すと消える (PR #3 指摘10)。そのため、マージの前に本番で次の件数を確かめる。
+
+エージェントは本番の DB に接続しない。次の SQL をユーザーに渡し、本番の Supabase のダッシュボードの SQL エディタで実行してもらう (読むだけの SQL。SQL エディタは RLS を通らないので、全ユーザーの行を数える)。
+
+```sql
+select '頻度の不一致 (記録と項目)' as check_name, count(*) as n
+  from public.records r join public.record_items i on i.id = r.item_id
+  where r.frequency <> i.frequency
+union all
+select '任意の「はい / いいえ」の false', count(*)
+  from public.record_values v join public.record_fields f on f.id = v.field_id
+  where f.value_type = 'boolean' and not f.is_required and v.value_bool = false
+union all
+select '所有者の不一致 (フィールドと項目)', count(*)
+  from public.record_fields f join public.record_items i on i.id = f.item_id
+  where f.user_id <> i.user_id
+union all
+select '所有者の不一致 (記録と項目)', count(*)
+  from public.records r join public.record_items i on i.id = r.item_id
+  where r.user_id <> i.user_id
+union all
+select '所有者の不一致 (値と記録)', count(*)
+  from public.record_values v join public.records r on r.id = v.record_id
+  where v.user_id <> r.user_id
+union all
+select '所有者の不一致 (値とフィールド)', count(*)
+  from public.record_values v join public.record_fields f on f.id = v.field_id
+  where v.user_id <> f.user_id;
+```
+
+Expected: 6行すべて `n` が0。
+
+- ユーザーに渡す前に、エージェントがローカルの DB で同じ SQL を実行し、文法エラーなく6行が返ることを確かめる。Task 1B で入れた `pg` を使い、`check_concurrent_save.mjs` と同じ接続先 (`127.0.0.1:54322`、`postgres` ユーザー) に `node -e` で流す。
+- 0件でない行があれば、マージせずにユーザーに報告し、対処を決める。エージェントは本番のデータを直さない。
+- 結果 (各行の件数と実施日) は、PR #3 にコメントで残す (投稿の前にユーザーの許可を得る)。
+
+- [ ] **Step 8: マージ後に、本番への適用を確かめる**
+
+ユーザーが PR #3 をマージすると、`develop` への `supabase/migrations/**` の変更により、`.github/workflows/supabase-deploy.yml` が動く。流れは、空の DB での `db reset` による検証 (ジョブ `verify-empty-db`) → `db push` → 型の再生成とビルドの確認 → 型の差分があれば `develop` へコミット、の順 (PR #3 指摘10)。次のコマンドで確かめる (`gh` は単独で打ち、パイプでつながない)。
+
+1. `gh run list --workflow supabase-deploy.yml --branch develop --limit 1` で、マージで動いた run の id を控える。
+2. `gh run watch <run-id>` で終わるまで待つ。
+3. `gh run view <run-id> --json conclusion,jobs --jq '.conclusion, (.jobs[] | .name + ": " + .conclusion)'` で、run とジョブの結果を読む。
+4. `gh run view <run-id> --log` の「Migrations after push」の出力で、この PR の2本 (`*_guard_recorded_definition_changes` / `*_serialize_record_saves`) の Remote 欄が埋まっていることを読む。出力が長いので、必要な部分だけを読む。
+5. 「Commit regenerated types」の結果を読む。Task 1B で型を再生成してあるので、`types unchanged` が期待。`committed` なら、`git fetch origin develop` のあと `git diff origin/develop~1 origin/develop -- src/types/database.ts` で差分を読み、ユーザーに報告する。
+
+完了条件 (すべて満たしたら、この PR の作業は完了):
+
+- run の結果が `success` で、ジョブ `verify-empty-db` と `deploy` (本番適用) がどちらも `success`。
+- 「Migrations after push」で、この PR の2本が本番に適用済み。
+- 「Verify build with regenerated types」が `success`。
+- 型が `unchanged`、または `committed` の差分をユーザーが確かめた。
+
+結果は PR #3 にコメントで残す (投稿の前にユーザーの許可を得る)。満たさない条件があれば、フォールバックせずにユーザーに報告する。
