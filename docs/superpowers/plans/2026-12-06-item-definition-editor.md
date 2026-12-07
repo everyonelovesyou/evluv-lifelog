@@ -34,7 +34,7 @@
 - 記録があるフィールドの再有効化: 一度無効にしたフィールドを再び有効にできること (Task 1 の検証 `記録があるフィールドの有効/無効は切り替えられる`)。
 - 付け替えの拒否と日次の再保存: 記録の項目、値の記録・フィールドの付け替えは拒否されるが、1日1回の項目を同じ日に保存し直す通常の操作は通ること (Task 1 の検証 `値は別のフィールドへ移せない` / `1日1回の記録は同じ日に保存し直せる`)。
 - 1日1回の項目で任意の「はい / いいえ」を外して保存し直す: 送信値にそのフィールドが含まれず、`save_record` によって以前の「はい」が消えること (Task 2 のテスト `omits optional boolean when unchecked`)。照合で断られないこと (Task 1B の検証 `任意の「はい / いいえ」を外すと値が消える`)。
-- ロックのあとで読む: `save_record` の頻度の分岐と構成の照合は、ロックを取ったあとに読んだ値で行うこと。保存と定義の変更のどちらが先でも、定義と記録が食い違わないこと (Task 1B の検証 `保存が先なら定義の変更は拒否される` / `定義の変更が先なら新しい頻度で保存される`)。
+- ロックのあとで読む: `save_record` の頻度の分岐と構成の照合は、ロックを取ったあとに読んだ値で行うこと。保存と定義の変更のどちらが先でも、定義と記録が食い違わないこと (Task 1B の検証 `保存が先なら定義の変更は拒否される` / `定義の変更が先なら新しい頻度で保存される`)。定義の変更が先の場面では、結果の頻度だけでなく、保存が入口で待っていたこと (`records` のロックを持たずに待っていたこと) まで確かめていること。`save_record` を経由しない値の直接書き込みも、`validate_record_value` のロックで種類の変更と直列化されること (Task 1B の検証 `値の直接書き込みが先なら種類の変更は拒否される`、PR #3 再レビュー指摘1′)。
 - 照合のあとのフィールド追加・移動: 保存が照合を通って確定する前に、その項目へフィールドを追加したり、別の項目から移したりすると、保存の確定まで待たされること。新しいフィールドの行は保存の入口でロックできないので、親の項目の行で止めていること (Task 1B の検証 `照合のあとのフィールド追加は保存の確定まで待たされる` / `照合のあとの移し先への移動は保存の確定まで待たされる`、PR #3 再レビュー指摘3′)。
 - 古い画面からの保存: 読み込んだあとでフィールドを再有効化すると、古い構成での保存が断られ、過去の値が残ること (Task 1B の検証 `再有効化のあとは古い構成での保存が断られる`)。
 - 値のない記録の履歴: フィールドが0個の項目の記録が、履歴に項目名と「記録あり」で出ること。値のある記録と同じ日に混ざっても「記録あり」を足さないこと (Task 2B のテスト)。
@@ -236,18 +236,23 @@ Expected: `package.json` の devDependencies に `pg` が入り、`package-lock.
   - 「読書A」`reading_a` / 「読書B」`reading_b` (`multiple`、フィールドなし): 頻度の2場面に1つずつ。
   - 「読書C」`reading_c` (`daily`、フィールドなし): フィールド追加の場面。
   - 「読書D」`reading_d` (`daily`、フィールドなし) と、移し元の「読書E」`reading_e` (`daily`、任意の text フィールド `memo` を1つ、値なし): 移動の場面。
+  - 「読書F」`reading_f` (`daily`、任意の number フィールド `pages` を1つ) と、その項目の記録1件 (`current_date`、値なし。管理用の接続で `records` に直接 `insert`): 値の直接書き込みの場面。値がないので、この時点では `pages` の種類の変更はガードに断られない。
 - 本人の権限で動かす接続は、トランザクションの中で `set local role authenticated` と `select set_config('request.jwt.claims', json_build_object('sub', <ユーザー id>, 'role', 'authenticated')::text, true)` をしてから操作する。以下「本人の権限で」と書く。
 - 保存する接続 (A) は、本人の権限で `select public.save_record($1, current_date, '{}'::uuid[], '[]'::jsonb)` を呼ぶ。対象の項目はどれもフィールドがないので、構成は空の一覧で照合を通る。記録 ID が返った時点で、照合は済んでいる。
 - 定義を変える接続 (B) は、場面ごとに次のとおり。
   - 頻度の場面: `postgres` のまま (SQL エディタからの変更に当たる) `update public.record_items set frequency = 'daily' where id = $1`。
   - フィールド追加の場面: 本人の権限で (画面からの追加に当たる)、`record_fields` に `reading_c` のフィールドを1行 `insert` する。列は画面の追加と同じ (`buildFieldInsert` の値に `item_id` / `user_id` / `sort_order` を足したもの。キーは `pages`、種類は `number`、任意)。
   - 移動の場面: `postgres` のまま `update public.record_fields set item_id = <reading_d の id> where id = <memo の id>`。
+  - 値の直接書き込みの場面: `postgres` のまま `update public.record_fields set value_type = 'text' where id = <pages の id>`。
+- 値の直接書き込みの場面では、A は `save_record` を使わず、本人の権限で `insert into public.record_values (record_id, field_id, user_id, value_number) values (<reading_f の記録の id>, <pages の id>, <ユーザー id>, 10)` をする (RLS の `record_values_insert_own` で許されている、`save_record` を経由しない書き込み)。`validate_record_value` のロックを確かめるため (PR #3 再レビュー指摘1′)。
 - 待たされたことは、監視用の接続 (C) で `select wait_event_type from pg_stat_activity where pid = $1` が `Lock` になるのを、最大5秒、100ms 間隔で確かめる。pid は各接続で `select pg_backend_pid()` で控える。
+- 保存が入口で待っていることは、A が `Lock` で待っているあいだに、C で `select count(*) from pg_locks l join pg_class c on c.oid = l.relation where l.pid = $1 and c.relname = 'records' and c.relnamespace = 'public'::regnamespace` が0であることで確かめる (PR #3 再レビュー指摘1′)。入口の項目行のロックで待っていれば、A はまだ `records` に触れていない。入口がロックを取らないと、A は古い頻度で分岐して記録を `insert` し (`records` のロックを持つ)、そのあとで `sync_record_frequency` のロックで待つ。この場合も最後に `daily` が転記されるので、頻度の値だけでは見分けられない。頻度を変えられるのは記録のない項目だけなので、どちらの分岐に進んでも記録の `insert` になり、結果の値で見分けるデータも作れない。
 
 | 確認名 | 手順 | 期待 |
 |---|---|---|
 | 保存が先なら定義の変更は拒否される | A: `begin` → `save_record` (確定しない) → B: `begin` → `update` を投げる (完了を待たない) → C: B が `Lock` で待っている → A: `commit` → B の `update` の結果を待つ → B: `rollback` | B は頻度のメッセージで拒否される。項目の `frequency` と、できた記録の `records.frequency` がどちらも `multiple` |
-| 定義の変更が先なら新しい頻度で保存される | B: `begin` → `update` (確定しない) → A: `begin` → `save_record` を投げる (完了を待たない) → C: A が `Lock` で待っている → B: `commit` → A の結果を待つ → A: `commit` | A は記録 ID を返す。項目の `frequency` と `records.frequency` がどちらも `daily` |
+| 定義の変更が先なら新しい頻度で保存される | B: `begin` → `update` (確定しない) → A: `begin` → `save_record` を投げる (完了を待たない) → C: A が `Lock` で待っていて、`records` のロックを持っていない → B: `commit` → A の結果を待つ → A: `commit` | A は記録 ID を返す。項目の `frequency` と `records.frequency` がどちらも `daily`。待っているあいだの `records` のロックは0件 |
+| 値の直接書き込みが先なら種類の変更は拒否される | A: `begin` → 値の `insert` (確定しない) → B: `begin` → 種類の `update` を投げる (完了を待たない) → C: B が `Lock` で待っている → A: `commit` → B の結果を待つ → B: `rollback` | B は種類のメッセージで拒否される。`pages` の `value_type` は `number` のまま、値 10 が残っている (PR #3 再レビュー指摘1′) |
 | 照合のあとのフィールド追加は保存の確定まで待たされる | A: `begin` → `reading_c` に `save_record` (記録 ID が返る。確定しない) → B: `begin` → フィールドの `insert` を投げる (完了を待たない) → C: B が `Lock` で待っている → A: `commit` → B の結果を待つ → B: `commit` | B は待たされたあとで成功する。`reading_c` に `pages` が有効なフィールドとしてある (PR #3 再レビュー指摘3′) |
 | 照合のあとの移し先への移動は保存の確定まで待たされる | A: `begin` → `reading_d` に `save_record` (記録 ID が返る。確定しない) → B: `begin` → `memo` の移動の `update` を投げる (完了を待たない) → C: B が `Lock` で待っている → A: `commit` → B の結果を待つ → B: `commit` | B は待たされたあとで成功する。`memo` の `item_id` が `reading_d` (同上) |
 
