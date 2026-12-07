@@ -4,9 +4,9 @@
 
 **Goal:** DB が表せる項目の形をすべて画面から作れるようにし (項目は名前・キー・頻度で作成し、詳細画面 `/items/:id` でフィールドを1つずつ追加する)、記録済み定義の意味が変わる更新を DB で拒否する。
 
-**Architecture:** DB はトリガー2つ (`record_items` / `record_fields` の `before update`) を足すマイグレーション1本で、記録がある定義の意味変更を拒否する。フロントは入力検証と insert 値の組み立てを純粋関数に切り出して vitest で固め、Supabase への書き込みはすべて1回の insert / update で完結させる。記録画面は `buildSaveValues` の「はい / いいえ」の扱いだけを変える。
+**Architecture:** DB はトリガー2つ (`record_items` / `record_fields` の `before update`) を足すマイグレーションで、記録がある定義の意味変更を拒否する。もう1本のマイグレーションで、保存と定義の変更を行ロックで直列化し、`save_record` に画面が読み込んだフィールド構成の照合を足す (PR #3 指摘1・3)。フロントは入力検証と insert 値の組み立てを純粋関数に切り出して vitest で固め、Supabase への書き込みはすべて1回の insert / update で完結させる。記録画面は `buildSaveValues` の「はい / いいえ」の扱いと、保存時に読み込んだ有効フィールドの ID を渡すことだけを変える。
 
-**Tech Stack:** React 19 + TypeScript + Vite + react-router-dom 7 / Supabase (PostgreSQL・PostgREST・RLS) / vitest / biome / Python 標準ライブラリ (DB 検証スクリプト)
+**Tech Stack:** React 19 + TypeScript + Vite + react-router-dom 7 / Supabase (PostgreSQL・PostgREST・RLS) / vitest / biome / Python 標準ライブラリ (DB 検証スクリプト) / Node.js + `pg` (2接続を操る同時実行の検証)
 
 **Spec:** `docs/superpowers/specs/2026-12-06-item-definition-editor-design.md`
 
@@ -16,7 +16,7 @@
 - `develop` への取り込みは PR を経由する。PR の作成はユーザーの許可を得てから行い、マージはユーザーが行う。PR のマージで `develop` が更新されると、マイグレーションが本番へ適用される。
 - ローカル Supabase の起動・停止 (`npm run db:start` / `npm run db:stop`) と `npm run db:reset` はエージェントが行ってよい。それ以外の docker CLI の直接操作はユーザーに依頼する。
 - DB は `text + CHECK` の流儀 (enum は使わない)。関数は `set search_path = ''` を付ける。トリガー関数は `security definer` にしない。
-- テーブルの形は変えない。`src/types/database.ts` の再生成は不要。
+- テーブルの形は変えない。`save_record` の引数追加 (Task 1B) に伴い、`src/types/database.ts` を `npm run db:types` で再生成する。それ以外の再生成は不要。
 - 作成後に画面で変更できるのは、項目の名前と、フィールドの表示名・単位だけ。項目のキー・頻度、フィールドのキー・種類・必須・下限上限・文字数上限・集約方法の編集欄は、記録の有無にかかわらず出さない。
 - 書き込みはすべて1回の insert / update で完結させる (半端な定義を残さない)。
 - 公開リポジトリのため、コード・テスト・コメント・コミットに個人の記録項目名を書かない。例は初期3項目 (外出 `outing` / 純アルコール量 `alcohol` / 歯磨き `tooth_brushing`) か、架空の例 (「読書」`reading` など) に限る。
@@ -29,7 +29,9 @@
 - 0 や空白だけの入力: 下限 `"0"` は有効な値として送られ、空白だけ `"  "` は未入力 (null) として扱われること (Task 3 のテスト `keeps zero as a bound` / `treats blank bounds as null`)。
 - 値を変えない更新: 記録がある項目に、頻度を同じ値で PATCH しても拒否されないこと。画面の名前変更などで PostgREST が同値を送っても壊れないため (Task 1 の検証 `同じ頻度での更新は通る`)。
 - 記録があるフィールドの再有効化: 一度無効にしたフィールドを再び有効にできること (Task 1 の検証 `記録があるフィールドの有効/無効は切り替えられる`)。
-- 1日1回の項目で任意の「はい / いいえ」を外して保存し直す: 送信値にそのフィールドが含まれず、`save_record` によって以前の「はい」が消えること (Task 2 のテスト `omits optional boolean when unchecked`)。
+- 1日1回の項目で任意の「はい / いいえ」を外して保存し直す: 送信値にそのフィールドが含まれず、`save_record` によって以前の「はい」が消えること (Task 2 のテスト `omits optional boolean when unchecked`)。照合で断られないこと (Task 1B の検証 `任意の「はい / いいえ」を外すと値が消える`)。
+- ロックのあとで読む: `save_record` の頻度の分岐と構成の照合は、ロックを取ったあとに読んだ値で行うこと。保存と定義の変更のどちらが先でも、定義と記録が食い違わないこと (Task 1B の検証 `保存が先なら定義の変更は拒否される` / `定義の変更が先なら新しい頻度で保存される`)。
+- 古い画面からの保存: 読み込んだあとでフィールドを再有効化すると、古い構成での保存が断られ、過去の値が残ること (Task 1B の検証 `再有効化のあとは古い構成での保存が断られる`)。
 
 ---
 
@@ -39,6 +41,13 @@
 |---|---|---|
 | `supabase/migrations/<timestamp>_guard_recorded_definition_changes.sql` | 記録済み定義の意味変更を拒否するトリガー | 新規 (`npm run db:migration guard_recorded_definition_changes`) |
 | `scripts/p0-2/check_definition_guard.py` | トリガーの検証 (ローカル専用) | 新規 |
+| `supabase/migrations/<timestamp>_serialize_record_saves.sql` | 保存と定義の変更の直列化、`save_record` のフィールド構成の照合 | 新規 (`npm run db:migration serialize_record_saves`) |
+| `scripts/p0-2/check_save_contract.py` | フィールド構成の照合の検証 (ローカル専用) | 新規 |
+| `scripts/p0-2/check_concurrent_save.mjs` | 保存と定義の変更の直列化の検証 (2接続、ローカル専用) | 新規 |
+| `scripts/p1/local_api.py` | `save()` が `p_field_ids` を渡す | 変更 |
+| `package.json` / `package-lock.json` | `pg` を devDependency に追加 | 変更 |
+| `src/types/database.ts` | `save_record` の引数追加に伴う再生成 | 変更 (`npm run db:types`) |
+| `src/features/records/api.ts` / `useTodayRecords.ts` / `RecordItemCard.tsx` | 保存時に、読み込んだ有効フィールドの ID を渡す | 変更 |
 | `src/features/records/buildSaveValues.ts` | 任意の「はい / いいえ」はチェック時だけ送る | 変更 |
 | `src/features/records/buildSaveValues.test.ts` | 上記のテスト | 新規 |
 | `src/features/record-items/buildFieldInsert.ts` | フィールド追加フォームの検証と insert 値の組み立て、表示名・単位の正規化、並び順の採番 | 新規 |
@@ -129,6 +138,138 @@ Expected: まとめの全 Step が OK。
 ```bash
 git add supabase/migrations/*_guard_recorded_definition_changes.sql scripts/p0-2/check_definition_guard.py
 git commit -m "feat: 記録がある定義の意味が変わる更新を DB で拒否する (P0-2)"
+```
+
+---
+
+## Task 1B: 保存と定義の変更の直列化と、保存時のフィールド構成の照合 (PR #3 指摘1・3)
+
+Task 1 の直後に行う (Task 1 のガードがあることを前提に検証する)。PR #3 のレビューで足した Task で、既存の Task 番号を変えないために 1B とする。背景と方針は、設計書の「DB: 保存と定義変更の直列化」「DB: 保存時のフィールド構成の照合」のとおり。要点は次の3つ。
+
+- 保存側は共有ロック (`for share`) を2か所で取る。`save_record` の入口 (項目行と、その項目のフィールド行すべて) と、既存トリガー `sync_record_frequency` / `validate_record_value` (定義の行)。定義の変更のガードにはロックを足さない。
+- `save_record` に必須の引数 `p_field_ids uuid[]` を足し、ロック取得後の有効フィールドの集合と違えば保存を断る。
+- 記録画面は、読み込んだ有効フィールドの ID を保存時に渡す。
+
+**Files:**
+- Create: `supabase/migrations/<timestamp>_serialize_record_saves.sql`
+- Create: `scripts/p0-2/check_save_contract.py`
+- Create: `scripts/p0-2/check_concurrent_save.mjs`
+- Modify: `scripts/p1/local_api.py` (`save()`)
+- Modify: `package.json` / `package-lock.json` (`pg` を devDependency に追加)
+- Modify: `src/types/database.ts` (`npm run db:types` で再生成)
+- Modify: `src/features/records/api.ts` (`saveRecord`)、`src/features/records/useTodayRecords.ts` (`save`)、`src/features/records/RecordItemCard.tsx` (`onSave` の呼び出しと型)
+
+**Interfaces:**
+- Consumes: Task 1 のガードと、頻度のメッセージ `記録がある項目の頻度は変更できません`。`scripts/p1/local_api.py` の `Checker` / `new_user` / `load_ids` / `save` / `patch` / `insert` / `request`。
+- Produces:
+  - `public.save_record(p_item_id uuid, p_recorded_on date, p_field_ids uuid[], p_values jsonb default '[]'::jsonb, p_recorded_at timestamptz default now()) returns uuid`。旧シグネチャ `save_record(uuid, date, jsonb, timestamptz)` は削除する。
+  - 構成が違うときの例外メッセージ: `項目の設定が変わりました。画面を読み込み直してから保存してください`
+  - `saveRecord(itemId: string, recordedOn: string, fieldIds: string[], values: SaveValueInput[]): Promise<string>`
+  - `useTodayRecords` の `save(itemId: string, fieldIds: string[], values: SaveValueInput[]): Promise<void>`、`RecordItemCard` の `onSave` も同じ形。
+  - `local_api.save(token, item_id, values, recorded_on, field_ids=None)`: `field_ids` を省くと、その時点の項目の有効フィールドを取り直して渡す (既存の22か所の呼び出しは変えずに済む)。
+
+- [ ] **Step 1: `pg` を入れる**
+
+Run: `npm install --save-dev pg`
+Expected: `package.json` の devDependencies に `pg` が入り、`package-lock.json` が更新される。sandbox でネットワークを拒否されたら、フォールバックせずユーザーに報告する。
+
+- [ ] **Step 2: `local_api.save()` に `field_ids` を足す**
+
+`field_ids` が None なら、`request("GET", f"/rest/v1/record_fields?select=id&item_id=eq.{item_id}&is_active=eq.true", token=token)` で有効フィールドの ID を取り、`p_field_ids` として渡す。取得に失敗したら `sys.exit` で止める (`load_ids` と同じ扱い)。他人の項目や存在しない項目では空の一覧になるが、`save_record` は照合の前に項目の存在を確かめるので、従来どおり `not found` で断られる。
+
+- [ ] **Step 3: 照合の検証スクリプトを書く**
+
+`scripts/p0-2/check_save_contract.py` を `check_definition_guard.py` と同じ形 (`run() -> Checker`、`__main__` で summary と終了コード) で書く。`new_user("p0-2-contract")` で新しいユーザーを作る。確認する場面は次のとおり (名前はそのまま Checker の表示名にする)。記録対象日は、場面ごとに別の日付にする。
+
+| 確認名 | 操作 | 期待 |
+|---|---|---|
+| 読み込んだ構成のままなら保存できる | `outing` の有効フィールド (`done` / `note`) の ID を `field_ids` に渡し、`done` = true・`note` = 「メモ」で `save` | 200、記録 ID が返る |
+| 任意の「はい / いいえ」を外すと値が消える | 架空の項目 `reading` (daily、記録なし) を `insert` し、必須の number `pages` と任意の boolean `finished` を `insert`。`pages` = 10・`finished` = true で `save` した後、`pages` = 12 だけで同じ日に `save` し直す | 2回とも 200、同じ記録 ID。`finished` の値が消え、`pages` は 12 |
+| 再有効化のあとは古い構成での保存が断られる | `outing` で `done`・`note` を `save` → `note` を無効化 → 構成 `[done]` を控える → `note` を再有効化 → 控えた `[done]` で同じ日に `save` | 構成のメッセージで拒否。`note` の値が残っている |
+| 追加のあとは古い構成での保存が断られる | `reading` の構成 `[pages, finished]` を控え、任意の text `memo` を `insert` した後、控えた構成で `save` | 構成のメッセージで拒否。既存の値が残っている |
+| 無効化のあとは古い構成での保存が断られる | `reading` の構成 `[pages, finished, memo]` を控え、`memo` を無効化した後、控えた構成で `save` | 構成のメッセージで拒否 |
+| 複数回の項目でも照合される | `alcohol` の構成 `[amount]` を控え、任意の number `glass` を `insert` した後、控えた構成で `save` | 構成のメッセージで拒否 |
+| 構成の一覧がないと断られる | `request` で `p_field_ids` を null にして `save_record` を呼ぶ | 400 番台で拒否 |
+
+値が残っていることは、`request("GET", f"/rest/v1/record_values?select=field_id,value_text,value_bool,value_number&record_id=eq.{record_id}", token=token)` で確かめる。
+
+- [ ] **Step 4: 同時実行の検証スクリプトを書く**
+
+`scripts/p0-2/check_concurrent_save.mjs` を、`pg` の `Client` で書く。ローカル専用。
+
+- 接続先は `postgresql://postgres:postgres@127.0.0.1:54322/postgres` (ポートは `supabase/config.toml` の `[db] port`)。ホストが `127.0.0.1` 以外なら実行を止める。
+- 各接続に `lock_timeout = '10s'` と `statement_timeout = '15s'` を設定し、待ちが解けないときに止まらないようにする。
+- 準備 (管理用の接続): `insert into auth.users (id, aud, role, email) values (gen_random_uuid(), 'authenticated', 'authenticated', 'p0-2-concurrency-<時刻>@example.com') returning id` でテスト用ユーザーを作る (既存トリガー `on_auth_user_created` が初期3項目を作る)。場面ごとに、フィールドなし・記録なしの架空の項目 (「読書A」`reading_a` / 「読書B」`reading_b`、`multiple`) を `insert` する。この insert が失敗したら、フォールバックせず報告する。
+- 保存する接続 (A) は、トランザクションの中で `set local role authenticated` と `select set_config('request.jwt.claims', json_build_object('sub', <ユーザー id>, 'role', 'authenticated')::text, true)` をしてから、`select public.save_record($1, current_date, '{}'::uuid[], '[]'::jsonb)` を呼ぶ。
+- 定義を変える接続 (B) は、`postgres` のまま (SQL エディタからの変更に当たる) `update public.record_items set frequency = 'daily' where id = $1` をする。
+- 待たされたことは、監視用の接続 (C) で `select wait_event_type from pg_stat_activity where pid = $1` が `Lock` になるのを、最大5秒、100ms 間隔で確かめる。pid は各接続で `select pg_backend_pid()` で控える。
+
+| 確認名 | 手順 | 期待 |
+|---|---|---|
+| 保存が先なら定義の変更は拒否される | A: `begin` → `save_record` (確定しない) → B: `begin` → `update` を投げる (完了を待たない) → C: B が `Lock` で待っている → A: `commit` → B の `update` の結果を待つ → B: `rollback` | B は頻度のメッセージで拒否される。項目の `frequency` と、できた記録の `records.frequency` がどちらも `multiple` |
+| 定義の変更が先なら新しい頻度で保存される | B: `begin` → `update` (確定しない) → A: `begin` → `save_record` を投げる (完了を待たない) → C: A が `Lock` で待っている → B: `commit` → A の結果を待つ → A: `commit` | A は記録 ID を返す。項目の `frequency` と `records.frequency` がどちらも `daily` |
+
+各確認名と OK / NG を表示し、NG が1件でもあれば終了コード1にする。テスト用ユーザーと項目は消さない (ローカル専用で、`npm run db:reset` で消える)。
+
+- [ ] **Step 5: マイグレーションがない状態で実行し、失敗を確かめる**
+
+Run: `python scripts/p0-2/check_save_contract.py`、`node scripts/p0-2/check_concurrent_save.mjs`
+Expected: どちらも NG があり、終了コード1 (`p_field_ids` を受け取る `save_record` がない、または待たされずに変更が通るため)。
+
+- [ ] **Step 6: マイグレーションを書く**
+
+`npm run db:migration serialize_record_saves` でファイルを作り、次を定義する。
+
+- `save_record`:
+  - `drop function public.save_record(uuid, date, jsonb, timestamptz);` で旧シグネチャを消す。
+  - 新しいシグネチャ (Interfaces のとおり) で作り直す。本体は `20261107131505_protect_history_from_definition_delete.sql` の `save_record` を写し、次だけ変える。
+    1. `p_field_ids is null` なら `raise exception 'p_field_ids is required'`。
+    2. 入口の項目の読み取りを `select * into v_item from public.record_items where id = p_item_id for share;` にする。`not found` と無効の判定は従来どおり。
+    3. その直後に `perform 1 from public.record_fields where item_id = p_item_id for share;` で、その項目のフィールド行を有効・無効を問わずロックする (`is_active` で絞ると、再有効化の途中の行を待たずに素通りするため)。
+    4. 次の文で、現在の有効フィールドの ID の集合と `p_field_ids` の集合を比べ (`except` を両方向に取る等。並び順と重複は問わない)、違えば `raise exception '項目の設定が変わりました。画面を読み込み直してから保存してください'`。
+    5. 以降 (頻度による分岐、値の削除と挿入、必須の確認) は変えない。頻度の分岐は 2 で読んだ `v_item.frequency` を使う。
+  - `grant execute on function public.save_record(uuid, date, uuid[], jsonb, timestamptz) to authenticated;` を付け直す。
+  - `comment on function` に、入口でロックを取る理由 (頻度の分岐と構成の照合を、確定した定義に対して行うため。トリガー側のロックは直接書き込みを守るためで、どちらも消さないこと) を書く。
+- `sync_record_frequency`: `create or replace` で、頻度の読み取りを `select frequency into v_frequency from public.record_items where id = new.item_id for share;` にする。ほかは変えない。`comment on function` に、`save_record` を経由しない直接書き込みでも定義の変更と直列化するためにロックを取ること、`save_record` の入口のロックと両方が要ることを書く。
+- `validate_record_value`: `create or replace` で、フィールドの読み取りを `select * into v_field from public.record_fields where id = new.field_id for share;` にする。本体の残りは `20260711000000_init.sql` のとおり写す。`comment on function` は `sync_record_frequency` と同じ趣旨。
+
+- [ ] **Step 7: DB を作り直して適用する**
+
+Run: `npm run db:reset`
+Expected: 全マイグレーションがエラーなく適用される。
+
+- [ ] **Step 8: 検証スクリプトが通ることを確かめる**
+
+Run: `python scripts/p0-2/check_save_contract.py`、`node scripts/p0-2/check_concurrent_save.mjs`
+Expected: どちらも全件 OK、終了コード0。
+
+- [ ] **Step 9: 型を再生成する**
+
+Run: `npm run db:types`
+Expected: `src/types/database.ts` の差分が、`save_record` の `Args` に `p_field_ids: string[]` が入ることだけ。ほかの差分が出たら、コミットせずにユーザーに報告する。
+
+- [ ] **Step 10: 記録画面から構成を渡す**
+
+- `saveRecord` に引数 `fieldIds: string[]` を足し (Interfaces の順)、`p_field_ids: fieldIds` を RPC に渡す。
+- `useTodayRecords` の `save` に `fieldIds` を足し、`saveRecord` へ渡す。
+- `RecordItemCard` の `onSave` の型に `fieldIds` を足し、`handleSubmit` で `item.record_fields.map((f) => f.id)` を渡す (`item.record_fields` は `fetchActiveItemsWithFields` が読んだ有効フィールドだけ)。
+- 断られたときの表示は、既存の `catch` がそのまま `err.message` を出す (`PostgrestError` は `Error` を継承している)。表示の変更はしない。
+
+- [ ] **Step 11: 型・lint・テストを通す**
+
+Run: `npm run build`、`npm run lint`、`npm run format:check`、`npm test`
+Expected: すべてエラーなし。
+
+- [ ] **Step 12: 既存の検証が壊れていないことを確かめる**
+
+Run: `python scripts/p0-2/check_definition_guard.py`、`python scripts/p1/run_all.py`
+Expected: どちらも全件 OK。
+
+- [ ] **Step 13: コミットする**
+
+```bash
+git add supabase/migrations/*_serialize_record_saves.sql scripts/p0-2/check_save_contract.py scripts/p0-2/check_concurrent_save.mjs scripts/p1/local_api.py package.json package-lock.json src/types/database.ts src/features/records/api.ts src/features/records/useTodayRecords.ts src/features/records/RecordItemCard.tsx
+git commit -m "feat: 保存と定義の変更を直列化し、保存時にフィールド構成を照合する (PR #3 指摘1・3)"
 ```
 
 ---
@@ -382,7 +523,7 @@ git commit -m "feat: 項目は名前・キー・頻度で作り、詳細画面�
 - Modify: `docs/reviews/database-design-review.md` (「2. 記録済み定義の意味を変える更新を禁止する」の対応候補)
 
 **Interfaces:**
-- Consumes: Task 1〜5 の成果。
+- Consumes: Task 1〜5 (1B を含む) の成果。
 - Produces: なし。
 
 - [ ] **Step 1: README を更新する**
@@ -395,7 +536,7 @@ git commit -m "feat: 項目は名前・キー・頻度で作り、詳細画面�
 
 - [ ] **Step 3: 全体の検証を通す**
 
-Run: `npm run build`、`npm run lint`、`npm run format:check`、`npm test`、`python scripts/p0-2/check_definition_guard.py`、`python scripts/p1/run_all.py`
+Run: `npm run build`、`npm run lint`、`npm run format:check`、`npm test`、`python scripts/p0-2/check_definition_guard.py`、`python scripts/p0-2/check_save_contract.py`、`node scripts/p0-2/check_concurrent_save.mjs`、`python scripts/p1/run_all.py`
 Expected: すべてエラーなし・全件 OK。
 
 - [ ] **Step 4: コミットする**
@@ -414,6 +555,7 @@ git commit -m "docs: 項目定義の編集範囲と P0-2 の対応状況を記�
 - 表示名と単位を変更でき、一覧と記録画面に反映される。
 - フィールドを無効にすると記録画面から消え、有効に戻すと再び出る。
 - 記録画面で、任意の「はい / いいえ」をチェックして保存すると履歴に出て、外して保存し直すと消える。
+- 記録画面を開いたまま、別のタブの詳細画面でその項目のフィールドを無効化または再有効化し、元のタブで保存すると、「項目の設定が変わりました。画面を読み込み直してから保存してください」と出て保存されない。読み込み直すと保存できる。
 - 存在しない id (`/items/00000000-0000-0000-0000-000000000000`) を開くと「項目が見つかりません。」と出る。
 
 - [ ] **Step 6: PR の作成と push の許可を求める**
