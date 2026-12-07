@@ -4,21 +4,13 @@ import type {
   Frequency,
   RecordItem,
   RecordItemWithFields,
-  ValueType,
 } from "../../types/app";
-import type { Database } from "../../types/database";
 import { type NewFieldValues, nextFieldSortOrder } from "./buildFieldInsert";
-
-type RecordFieldInsert =
-  Database["public"]["Tables"]["record_fields"]["Insert"];
 
 export type NewItemInput = {
   name: string;
   itemKey: string;
   frequency: Frequency;
-  valueType: ValueType;
-  valueLabel: string;
-  withNote: boolean;
 };
 
 export async function fetchAllItemsWithFields(): Promise<
@@ -33,7 +25,7 @@ export async function fetchAllItemsWithFields(): Promise<
   return data;
 }
 
-export async function createItem(input: NewItemInput): Promise<void> {
+export async function createItem(input: NewItemInput): Promise<string> {
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError) throw userError;
   const user = userData.user;
@@ -56,38 +48,10 @@ export async function createItem(input: NewItemInput): Promise<void> {
       frequency: input.frequency,
       sort_order: (last?.sort_order ?? 0) + 1,
     })
-    .select()
+    .select("id")
     .single();
-  if (itemError) throw itemError;
-
-  const fields: RecordFieldInsert[] = [
-    {
-      item_id: item.id,
-      user_id: user.id,
-      field_key: "value",
-      label: input.valueLabel,
-      value_type: input.valueType,
-      is_required: input.valueType === "boolean",
-      sort_order: 1,
-    },
-  ];
-  if (input.withNote) {
-    fields.push({
-      item_id: item.id,
-      user_id: user.id,
-      field_key: "note",
-      label: "メモ",
-      value_type: "text",
-      is_required: false,
-      max_length: 100,
-      sort_order: 2,
-    });
-  }
-
-  const { error: fieldsError } = await supabase
-    .from("record_fields")
-    .insert(fields);
-  if (fieldsError) throw fieldsError;
+  if (itemError) throw toError(itemError);
+  return item.id;
 }
 
 export async function setItemActive(

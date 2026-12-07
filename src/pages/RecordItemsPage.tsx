@@ -1,8 +1,10 @@
+import { useNavigate } from "react-router-dom";
 import { NewRecordItemForm } from "../features/record-items/NewRecordItemForm";
 import { RecordItemTable } from "../features/record-items/RecordItemTable";
 import { useRecordItems } from "../features/record-items/useRecordItems";
 
 export function RecordItemsPage() {
+  const navigate = useNavigate();
   const { items, loading, error, addItem, toggleActive, moveItem } =
     useRecordItems();
 
@@ -18,7 +20,12 @@ export function RecordItemsPage() {
           onMove={(id, direction) => void moveItem(id, direction)}
         />
       )}
-      <NewRecordItemForm onSubmit={addItem} />
+      <NewRecordItemForm
+        onSubmit={async (input) => {
+          const id = await addItem(input);
+          navigate(`/items/${id}`);
+        }}
+      />
     </div>
   );
 }

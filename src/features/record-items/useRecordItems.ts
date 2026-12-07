@@ -18,7 +18,7 @@ type RecordItemsState = {
   loading: boolean;
   loaded: boolean;
   error: string | null;
-  addItem: (input: NewItemInput) => Promise<void>;
+  addItem: (input: NewItemInput) => Promise<string>;
   toggleActive: (itemId: string) => Promise<void>;
   moveItem: (itemId: string, direction: "up" | "down") => Promise<void>;
   renameItem: (itemId: string, name: string) => Promise<void>;
@@ -55,8 +55,9 @@ export function useRecordItems(): RecordItemsState {
 
   const addItem = useCallback(
     async (input: NewItemInput) => {
-      await createItem(input);
+      const id = await createItem(input);
       await reload();
+      return id;
     },
     [reload],
   );
