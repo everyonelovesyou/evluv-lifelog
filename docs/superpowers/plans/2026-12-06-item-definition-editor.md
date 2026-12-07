@@ -35,6 +35,7 @@
 - 付け替えの拒否と日次の再保存: 記録の項目、値の記録・フィールドの付け替えは拒否されるが、1日1回の項目を同じ日に保存し直す通常の操作は通ること (Task 1 の検証 `値は別のフィールドへ移せない` / `1日1回の記録は同じ日に保存し直せる`)。
 - 1日1回の項目で任意の「はい / いいえ」を外して保存し直す: 送信値にそのフィールドが含まれず、`save_record` によって以前の「はい」が消えること (Task 2 のテスト `omits optional boolean when unchecked`)。照合で断られないこと (Task 1B の検証 `任意の「はい / いいえ」を外すと値が消える`)。
 - ロックのあとで読む: `save_record` の頻度の分岐と構成の照合は、ロックを取ったあとに読んだ値で行うこと。保存と定義の変更のどちらが先でも、定義と記録が食い違わないこと (Task 1B の検証 `保存が先なら定義の変更は拒否される` / `定義の変更が先なら新しい頻度で保存される`)。
+- 照合のあとのフィールド追加・移動: 保存が照合を通って確定する前に、その項目へフィールドを追加したり、別の項目から移したりすると、保存の確定まで待たされること。新しいフィールドの行は保存の入口でロックできないので、親の項目の行で止めていること (Task 1B の検証 `照合のあとのフィールド追加は保存の確定まで待たされる` / `照合のあとの移し先への移動は保存の確定まで待たされる`、PR #3 再レビュー指摘3′)。
 - 古い画面からの保存: 読み込んだあとでフィールドを再有効化すると、古い構成での保存が断られ、過去の値が残ること (Task 1B の検証 `再有効化のあとは古い構成での保存が断られる`)。
 - 値のない記録の履歴: フィールドが0個の項目の記録が、履歴に項目名と「記録あり」で出ること。値のある記録と同じ日に混ざっても「記録あり」を足さないこと (Task 2B のテスト)。
 - 詳細画面の読み込みの失敗: 定義の取得に失敗したときに「項目が見つかりません」と出さないこと。保存後の取り直しの失敗は、保存の失敗と区別して出すこと (Task 4 Step 4)。
@@ -47,7 +48,7 @@
 |---|---|---|
 | `supabase/migrations/<timestamp>_guard_recorded_definition_changes.sql` | 記録済み定義の意味変更と、記録側からの付け替えを拒否するトリガー | 新規 (`npm run db:migration guard_recorded_definition_changes`) |
 | `scripts/p0-2/check_definition_guard.py` | トリガーの検証 (ローカル専用) | 新規 |
-| `supabase/migrations/<timestamp>_serialize_record_saves.sql` | 保存と定義の変更の直列化、`save_record` のフィールド構成の照合 | 新規 (`npm run db:migration serialize_record_saves`) |
+| `supabase/migrations/<timestamp>_serialize_record_saves.sql` | 保存と定義の変更の直列化 (フィールドの追加・移動を含む)、`save_record` のフィールド構成の照合 | 新規 (`npm run db:migration serialize_record_saves`) |
 | `scripts/p0-2/check_save_contract.py` | フィールド構成の照合の検証 (ローカル専用) | 新規 |
 | `scripts/p0-2/check_concurrent_save.mjs` | 保存と定義の変更の直列化の検証 (2接続、ローカル専用) | 新規 |
 | `scripts/p1/local_api.py` | `save()` が `p_field_ids` を渡す | 変更 |
@@ -179,6 +180,7 @@ Task 1 の直後に行う (Task 1 のガードがあることを前提に検証�
 
 - 保存側は共有ロック (`for share`) を2か所で取る。`save_record` の入口 (項目行と、その項目のフィールド行すべて) と、既存トリガー `sync_record_frequency` / `validate_record_value` (定義の行)。定義の変更のガードにはロックを足さない。
 - `save_record` に必須の引数 `p_field_ids uuid[]` を足し、ロック取得後の有効フィールドの集合と違えば保存を断る。
+- フィールドの追加と別の項目からの移動では、新設トリガー `lock_item_for_field_change` が追加先・移し先の項目の行を `for no key update` でロックし、照合を通った保存の確定まで待たせる (PR #3 再レビュー指摘3′)。
 - 記録画面は、読み込んだ有効フィールドの ID を保存時に渡す。
 
 **Files:**
@@ -230,15 +232,24 @@ Expected: `package.json` の devDependencies に `pg` が入り、`package-lock.
 
 - 接続先は `postgresql://postgres:postgres@127.0.0.1:54322/postgres` (ポートは `supabase/config.toml` の `[db] port`)。ホストが `127.0.0.1` 以外なら実行を止める。
 - 各接続に `lock_timeout = '10s'` と `statement_timeout = '15s'` を設定し、待ちが解けないときに止まらないようにする。
-- 準備 (管理用の接続): `insert into auth.users (id, aud, role, email) values (gen_random_uuid(), 'authenticated', 'authenticated', 'p0-2-concurrency-<時刻>@example.com') returning id` でテスト用ユーザーを作る (既存トリガー `on_auth_user_created` が初期3項目を作る)。場面ごとに、フィールドなし・記録なしの架空の項目 (「読書A」`reading_a` / 「読書B」`reading_b`、`multiple`) を `insert` する。この insert が失敗したら、フォールバックせず報告する。
-- 保存する接続 (A) は、トランザクションの中で `set local role authenticated` と `select set_config('request.jwt.claims', json_build_object('sub', <ユーザー id>, 'role', 'authenticated')::text, true)` をしてから、`select public.save_record($1, current_date, '{}'::uuid[], '[]'::jsonb)` を呼ぶ。
-- 定義を変える接続 (B) は、`postgres` のまま (SQL エディタからの変更に当たる) `update public.record_items set frequency = 'daily' where id = $1` をする。
+- 準備 (管理用の接続): `insert into auth.users (id, aud, role, email) values (gen_random_uuid(), 'authenticated', 'authenticated', 'p0-2-concurrency-<時刻>@example.com') returning id` でテスト用ユーザーを作る (既存トリガー `on_auth_user_created` が初期3項目を作る)。場面ごとに、記録なしの架空の項目を `insert` する。この insert が失敗したら、フォールバックせず報告する。
+  - 「読書A」`reading_a` / 「読書B」`reading_b` (`multiple`、フィールドなし): 頻度の2場面に1つずつ。
+  - 「読書C」`reading_c` (`daily`、フィールドなし): フィールド追加の場面。
+  - 「読書D」`reading_d` (`daily`、フィールドなし) と、移し元の「読書E」`reading_e` (`daily`、任意の text フィールド `memo` を1つ、値なし): 移動の場面。
+- 本人の権限で動かす接続は、トランザクションの中で `set local role authenticated` と `select set_config('request.jwt.claims', json_build_object('sub', <ユーザー id>, 'role', 'authenticated')::text, true)` をしてから操作する。以下「本人の権限で」と書く。
+- 保存する接続 (A) は、本人の権限で `select public.save_record($1, current_date, '{}'::uuid[], '[]'::jsonb)` を呼ぶ。対象の項目はどれもフィールドがないので、構成は空の一覧で照合を通る。記録 ID が返った時点で、照合は済んでいる。
+- 定義を変える接続 (B) は、場面ごとに次のとおり。
+  - 頻度の場面: `postgres` のまま (SQL エディタからの変更に当たる) `update public.record_items set frequency = 'daily' where id = $1`。
+  - フィールド追加の場面: 本人の権限で (画面からの追加に当たる)、`record_fields` に `reading_c` のフィールドを1行 `insert` する。列は画面の追加と同じ (`buildFieldInsert` の値に `item_id` / `user_id` / `sort_order` を足したもの。キーは `pages`、種類は `number`、任意)。
+  - 移動の場面: `postgres` のまま `update public.record_fields set item_id = <reading_d の id> where id = <memo の id>`。
 - 待たされたことは、監視用の接続 (C) で `select wait_event_type from pg_stat_activity where pid = $1` が `Lock` になるのを、最大5秒、100ms 間隔で確かめる。pid は各接続で `select pg_backend_pid()` で控える。
 
 | 確認名 | 手順 | 期待 |
 |---|---|---|
 | 保存が先なら定義の変更は拒否される | A: `begin` → `save_record` (確定しない) → B: `begin` → `update` を投げる (完了を待たない) → C: B が `Lock` で待っている → A: `commit` → B の `update` の結果を待つ → B: `rollback` | B は頻度のメッセージで拒否される。項目の `frequency` と、できた記録の `records.frequency` がどちらも `multiple` |
 | 定義の変更が先なら新しい頻度で保存される | B: `begin` → `update` (確定しない) → A: `begin` → `save_record` を投げる (完了を待たない) → C: A が `Lock` で待っている → B: `commit` → A の結果を待つ → A: `commit` | A は記録 ID を返す。項目の `frequency` と `records.frequency` がどちらも `daily` |
+| 照合のあとのフィールド追加は保存の確定まで待たされる | A: `begin` → `reading_c` に `save_record` (記録 ID が返る。確定しない) → B: `begin` → フィールドの `insert` を投げる (完了を待たない) → C: B が `Lock` で待っている → A: `commit` → B の結果を待つ → B: `commit` | B は待たされたあとで成功する。`reading_c` に `pages` が有効なフィールドとしてある (PR #3 再レビュー指摘3′) |
+| 照合のあとの移し先への移動は保存の確定まで待たされる | A: `begin` → `reading_d` に `save_record` (記録 ID が返る。確定しない) → B: `begin` → `memo` の移動の `update` を投げる (完了を待たない) → C: B が `Lock` で待っている → A: `commit` → B の結果を待つ → B: `commit` | B は待たされたあとで成功する。`memo` の `item_id` が `reading_d` (同上) |
 
 各確認名と OK / NG を表示し、NG が1件でもあれば終了コード1にする。テスト用ユーザーと項目は消さない (ローカル専用で、`npm run db:reset` で消える)。
 
@@ -263,6 +274,11 @@ Expected: どちらも NG があり、終了コード1 (`p_field_ids` を受け�
   - `comment on function` に、入口でロックを取る理由 (頻度の分岐と構成の照合を、確定した定義に対して行うため。トリガー側のロックは直接書き込みを守るためで、どちらも消さないこと) を書く。
 - `sync_record_frequency`: `create or replace` で、頻度の読み取りを `select frequency into v_frequency from public.record_items where id = new.item_id for share;` にする。ほかは変えない。`comment on function` に、`save_record` を経由しない直接書き込みでも定義の変更と直列化するためにロックを取ること、`save_record` の入口のロックと両方が要ることを書く。
 - `validate_record_value`: `create or replace` で、フィールドの読み取りを `select * into v_field from public.record_fields where id = new.field_id for share;` にする。本体の残りは `20260711000000_init.sql` のとおり写す。`comment on function` は `sync_record_frequency` と同じ趣旨。
+- `lock_item_for_field_change` (新設、PR #3 再レビュー指摘3′): `returns trigger`、`language plpgsql`、`security invoker`、`set search_path = ''`。
+  - `tg_op = 'UPDATE'` で `new.item_id is not distinct from old.item_id` なら、何もせず `return new`。
+  - それ以外は `perform 1 from public.record_items where id = new.item_id for no key update;` をしてから `return new`。
+  - `create trigger lock_item_for_field_change before insert or update of item_id on public.record_fields for each row execute function public.lock_item_for_field_change();`
+  - `comment on function` に、新しいフィールドの行は `save_record` の入口でロックできないため、親の項目の行で止めること、入口の `for share` と競合させて照合を通った保存の確定まで追加・移動を待たせること、を書く。
 
 - [ ] **Step 7: DB を作り直して適用する**
 
