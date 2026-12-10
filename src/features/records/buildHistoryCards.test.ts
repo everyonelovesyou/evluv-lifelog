@@ -44,8 +44,18 @@ describe("buildHistoryCards", () => {
         value_number: n,
       });
     const rows = [
-      row({ record_id: "a", item_id: "alc", item_name: "純アルコール量", fields: [amount(20)] }),
-      row({ record_id: "b", item_id: "alc", item_name: "純アルコール量", fields: [amount(20)] }),
+      row({
+        record_id: "a",
+        item_id: "alc",
+        item_name: "純アルコール量",
+        fields: [amount(20)],
+      }),
+      row({
+        record_id: "b",
+        item_id: "alc",
+        item_name: "純アルコール量",
+        fields: [amount(20)],
+      }),
     ];
     const cards = buildHistoryCards(rows);
     expect(cards).toHaveLength(1);
@@ -59,7 +69,15 @@ describe("buildHistoryCards", () => {
         record_id: rid,
         item_id: "tb",
         item_name: "歯磨き",
-        fields: [field({ field_id: "sc", label: "点数", value_type: "score", unit: "点", value_number: n })],
+        fields: [
+          field({
+            field_id: "sc",
+            label: "点数",
+            value_type: "score",
+            unit: "点",
+            value_number: n,
+          }),
+        ],
       });
     const cards = buildHistoryCards([score(80, "a"), score(90, "b")]);
     expect(cards[0].items[0].lines).toEqual(["80点 / 90点"]);
@@ -70,7 +88,14 @@ describe("buildHistoryCards", () => {
       row({
         item_id: "out",
         item_name: "外出",
-        fields: [field({ field_id: "done", label: "外出した", value_type: "boolean", value_bool: true })],
+        fields: [
+          field({
+            field_id: "done",
+            label: "外出した",
+            value_type: "boolean",
+            value_bool: true,
+          }),
+        ],
       }),
     ];
     expect(buildHistoryCards(rows)[0].items[0].lines).toEqual(["はい"]);
@@ -82,8 +107,20 @@ describe("buildHistoryCards", () => {
         item_id: "out",
         item_name: "外出",
         fields: [
-          field({ field_id: "done", label: "外出した", value_type: "boolean", value_bool: true, sort_order: 1 }),
-          field({ field_id: "note", label: "メモ", value_type: "text", value_text: "散歩した", sort_order: 2 }),
+          field({
+            field_id: "done",
+            label: "外出した",
+            value_type: "boolean",
+            value_bool: true,
+            sort_order: 1,
+          }),
+          field({
+            field_id: "note",
+            label: "メモ",
+            value_type: "text",
+            value_text: "散歩した",
+            sort_order: 2,
+          }),
         ],
       }),
     ];
@@ -114,9 +151,21 @@ describe("buildHistoryCards", () => {
         record_id: "a",
         item_id: "out",
         item_name: "外出",
-        fields: [field({ field_id: "done", label: "外出した", value_type: "boolean", value_bool: true })],
+        fields: [
+          field({
+            field_id: "done",
+            label: "外出した",
+            value_type: "boolean",
+            value_bool: true,
+          }),
+        ],
       }),
-      row({ record_id: "b", item_id: "reading", item_name: "読書", fields: [] }),
+      row({
+        record_id: "b",
+        item_id: "reading",
+        item_name: "読書",
+        fields: [],
+      }),
     ];
     const cards = buildHistoryCards(rows);
     expect(cards).toHaveLength(1);
@@ -128,8 +177,18 @@ describe("buildHistoryCards", () => {
 
   it("同じ日の同じ項目で値のない記録が複数あっても「記録あり」は1行", () => {
     const rows = [
-      row({ record_id: "a", item_id: "reading", item_name: "読書", fields: [] }),
-      row({ record_id: "b", item_id: "reading", item_name: "読書", fields: [] }),
+      row({
+        record_id: "a",
+        item_id: "reading",
+        item_name: "読書",
+        fields: [],
+      }),
+      row({
+        record_id: "b",
+        item_id: "reading",
+        item_name: "読書",
+        fields: [],
+      }),
     ];
     const cards = buildHistoryCards(rows);
     expect(cards[0].items).toHaveLength(1);
@@ -138,12 +197,25 @@ describe("buildHistoryCards", () => {
 
   it("同じ日の同じ項目に値のある記録があれば「記録あり」を足さない", () => {
     const rows = [
-      row({ record_id: "a", item_id: "reading", item_name: "読書", fields: [] }),
+      row({
+        record_id: "a",
+        item_id: "reading",
+        item_name: "読書",
+        fields: [],
+      }),
       row({
         record_id: "b",
         item_id: "reading",
         item_name: "読書",
-        fields: [field({ field_id: "pages", label: "ページ数", value_type: "number", unit: "p", value_number: 10 })],
+        fields: [
+          field({
+            field_id: "pages",
+            label: "ページ数",
+            value_type: "number",
+            unit: "p",
+            value_number: 10,
+          }),
+        ],
       }),
     ];
     const lines = buildHistoryCards(rows)[0].items[0].lines;
@@ -158,10 +230,23 @@ describe("buildHistoryCards", () => {
         recorded_on: day,
         item_id: "out",
         item_name: "外出",
-        fields: [field({ field_id: "done", label: "外出した", value_type: "boolean", value_bool: true })],
+        fields: [
+          field({
+            field_id: "done",
+            label: "外出した",
+            value_type: "boolean",
+            value_bool: true,
+          }),
+        ],
       });
-    const cards = buildHistoryCards([mk("2026-07-11", "a"), mk("2026-07-10", "b")]);
-    expect(cards.map((c) => c.recordedOn)).toEqual(["2026-07-11", "2026-07-10"]);
+    const cards = buildHistoryCards([
+      mk("2026-07-11", "a"),
+      mk("2026-07-10", "b"),
+    ]);
+    expect(cards.map((c) => c.recordedOn)).toEqual([
+      "2026-07-11",
+      "2026-07-10",
+    ]);
   });
 
   it("text は40文字を超えると省略する", () => {
@@ -170,16 +255,32 @@ describe("buildHistoryCards", () => {
       row({
         item_id: "out",
         item_name: "外出",
-        fields: [field({ field_id: "note", label: "メモ", value_type: "text", value_text: long })],
+        fields: [
+          field({
+            field_id: "note",
+            label: "メモ",
+            value_type: "text",
+            value_text: long,
+          }),
+        ],
       }),
     ];
-    expect(buildHistoryCards(rows)[0].items[0].lines[0]).toBe(`${"あ".repeat(40)}…`);
+    expect(buildHistoryCards(rows)[0].items[0].lines[0]).toBe(
+      `${"あ".repeat(40)}…`,
+    );
   });
 
   it("weekday を recorded_on からローカル日付で導出する", () => {
     const rows = [
       row({
-        fields: [field({ field_id: "done", label: "外出した", value_type: "boolean", value_bool: true })],
+        fields: [
+          field({
+            field_id: "done",
+            label: "外出した",
+            value_type: "boolean",
+            value_bool: true,
+          }),
+        ],
       }),
     ];
     // 2026-07-11 は土曜

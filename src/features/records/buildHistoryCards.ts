@@ -131,7 +131,9 @@ export function buildHistoryCards(rows: HistoryRecordRow[]): HistoryDayCard[] {
 
   const cards: HistoryDayCard[] = [];
   for (const recordedOn of order) {
-    const items = buildItemSummaries(byDay.get(recordedOn) as HistoryRecordRow[]);
+    const items = buildItemSummaries(
+      byDay.get(recordedOn) as HistoryRecordRow[],
+    );
     if (items.length > 0) {
       cards.push({ recordedOn, weekday: weekdayOf(recordedOn), items });
     }
