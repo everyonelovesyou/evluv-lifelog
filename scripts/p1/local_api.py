@@ -191,11 +191,31 @@ def load_ids(token):
     return items, fields
 
 
-def save(token, item_id, values, recorded_on):
-    """save_record RPC を呼び、(status, body) を返す。成功時の body は record id。"""
+def save(token, item_id, values, recorded_on, field_ids=None):
+    """save_record RPC を呼び、(status, body) を返す。成功時の body は record id。
+
+    field_ids は画面が読み込んだ有効フィールドの ID の一覧 (p_field_ids)。
+    省くと、その時点の項目の有効フィールドを取り直して渡す。
+    他人の項目や存在しない項目では空の一覧になるが、save_record は照合の前に
+    項目の存在を確かめるので、従来どおり not found で断られる。
+    """
+    if field_ids is None:
+        status, body = request(
+            "GET",
+            f"/rest/v1/record_fields?select=id&item_id=eq.{item_id}&is_active=eq.true",
+            token=token,
+        )
+        if status != 200:
+            sys.exit(f"有効フィールドを取得できませんでした: {status} {body}")
+        field_ids = [f["id"] for f in body]
     return request(
         "POST",
         "/rest/v1/rpc/save_record",
-        {"p_item_id": item_id, "p_recorded_on": recorded_on, "p_values": values},
+        {
+            "p_item_id": item_id,
+            "p_recorded_on": recorded_on,
+            "p_field_ids": field_ids,
+            "p_values": values,
+        },
         token=token,
     )

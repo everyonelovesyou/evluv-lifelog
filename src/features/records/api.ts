@@ -1,4 +1,5 @@
 import { supabase } from "../../lib/supabase/client";
+import { toError } from "../../lib/supabase/toError";
 import type {
   HistoryRecordRow,
   RecordItemWithFields,
@@ -40,17 +41,21 @@ export async function fetchRecordsByDate(
 }
 
 // daily 項目は upsert、multiple 項目は insert (判定は DB 側の RPC が行う)
+// fieldIds は画面が読み込んだ有効フィールドの ID。保存の時点の構成と違えば DB が断り、
+// 再読み込みの案内を例外の文言で返す (Error に包み直して画面に届ける)
 export async function saveRecord(
   itemId: string,
   recordedOn: string,
+  fieldIds: string[],
   values: SaveValueInput[],
 ): Promise<string> {
   const { data, error } = await supabase.rpc("save_record", {
     p_item_id: itemId,
     p_recorded_on: recordedOn,
+    p_field_ids: fieldIds,
     p_values: values as Json,
   });
-  if (error) throw error;
+  if (error) throw toError(error);
   return data;
 }
 

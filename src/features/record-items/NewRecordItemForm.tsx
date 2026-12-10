@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from "react";
-import type { Frequency, ValueType } from "../../types/app";
+import type { Frequency } from "../../types/app";
 import type { NewItemInput } from "./api";
+import { KEY_INPUT_PATTERN, parseKey } from "./keyRules";
 
 type Props = {
   onSubmit: (input: NewItemInput) => Promise<void>;
@@ -10,9 +11,6 @@ const initialState = {
   name: "",
   itemKey: "",
   frequency: "daily" as Frequency,
-  valueType: "boolean" as ValueType,
-  valueLabel: "した",
-  withNote: true,
 };
 
 export function NewRecordItemForm({ onSubmit }: Props) {
@@ -25,7 +23,7 @@ export function NewRecordItemForm({ onSubmit }: Props) {
     setError(null);
     setSubmitting(true);
     try {
-      await onSubmit(form);
+      await onSubmit({ ...form, itemKey: parseKey(form.itemKey) });
       setForm(initialState);
     } catch (err) {
       setError(err instanceof Error ? err.message : "追加に失敗しました");
@@ -52,7 +50,7 @@ export function NewRecordItemForm({ onSubmit }: Props) {
           type="text"
           value={form.itemKey}
           onChange={(e) => setForm({ ...form, itemKey: e.target.value })}
-          pattern="[a-z0-9_-]+"
+          pattern={KEY_INPUT_PATTERN}
           title="半角小文字英数とハイフン・アンダースコアのみ"
           required
         />
@@ -68,37 +66,6 @@ export function NewRecordItemForm({ onSubmit }: Props) {
           <option value="daily">1日1回</option>
           <option value="multiple">1日に複数回</option>
         </select>
-      </label>
-      <label>
-        値の種類
-        <select
-          value={form.valueType}
-          onChange={(e) =>
-            setForm({ ...form, valueType: e.target.value as ValueType })
-          }
-        >
-          <option value="boolean">はい / いいえ</option>
-          <option value="number">数値</option>
-          <option value="text">テキスト</option>
-          <option value="score">点数</option>
-        </select>
-      </label>
-      <label>
-        値のラベル
-        <input
-          type="text"
-          value={form.valueLabel}
-          onChange={(e) => setForm({ ...form, valueLabel: e.target.value })}
-          required
-        />
-      </label>
-      <label className="checkbox-label">
-        <input
-          type="checkbox"
-          checked={form.withNote}
-          onChange={(e) => setForm({ ...form, withNote: e.target.checked })}
-        />
-        メモ欄を付ける (100文字以内)
       </label>
       {error && <p className="error">{error}</p>}
       <button type="submit" disabled={submitting}>
