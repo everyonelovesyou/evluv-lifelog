@@ -12,7 +12,11 @@ type TodayRecordsState = {
   records: RecordWithValues[];
   loading: boolean;
   error: string | null;
-  save: (itemId: string, values: SaveValueInput[]) => Promise<void>;
+  save: (
+    itemId: string,
+    fieldIds: string[],
+    values: SaveValueInput[],
+  ) => Promise<void>;
   reload: () => Promise<void>;
 };
 
@@ -44,8 +48,8 @@ export function useTodayRecords(recordedOn: string): TodayRecordsState {
   }, [reload]);
 
   const save = useCallback(
-    async (itemId: string, values: SaveValueInput[]) => {
-      await saveRecord(itemId, recordedOn, values);
+    async (itemId: string, fieldIds: string[], values: SaveValueInput[]) => {
+      await saveRecord(itemId, recordedOn, fieldIds, values);
       await reload();
     },
     [recordedOn, reload],

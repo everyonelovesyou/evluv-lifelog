@@ -81,15 +81,15 @@
 表示上の変更は許可する。
 
 - 許可: `name`, `label`, `sort_order`, `unit`, `is_active`
-- 条件付きで許可: `min_value`, `max_value`, `max_length`, `is_required`, `history_aggregation`
+- 条件付きで許可: `min_value`, `max_value`, `max_length`, `is_required`, `history_aggregation` (DB では縛らず、画面では作成時のみ設定)
 - 記録存在時は原則禁止: `frequency`, `value_type`, `item_key`, `field_key`
 
 #### 対応候補
 
-- [ ] 記録済み項目の `frequency` 変更をDBで拒否する
-- [ ] 記録済みフィールドの `value_type` 変更をDBで拒否する
-- [ ] `item_key` / `field_key` の変更可否を明示する
-- [ ] 定義更新を直接UPDATEではなくRPC経由に寄せるか判断する
+- [x] 記録済み項目の `frequency` 変更をDBで拒否する
+- [x] 記録済みフィールドの `value_type` 変更をDBで拒否する
+- [x] `item_key` / `field_key` の変更可否を明示する (記録がある場合は DB で拒否する)
+- [x] 定義更新を直接UPDATEではなくRPC経由に寄せるか判断する (寄せない。2026-12-06 判断。直接 UPDATE をトリガーで守る)
 
 #### 完了条件
 

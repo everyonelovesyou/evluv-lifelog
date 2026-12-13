@@ -1,5 +1,6 @@
 // フォーム入力値を save_record RPC の引数形式へ変換する。
 // DB トリガーと同じルール (必須・数値範囲・文字数) をフロント側でも事前検証する。
+// 任意の「はい / いいえ」はチェックしたときだけ記録する (必須は常に送る)。
 import type { RecordField } from "../../types/app";
 import type { SaveValueInput } from "./api";
 
@@ -16,7 +17,9 @@ export function buildSaveValues(
 
     switch (field.value_type) {
       case "boolean": {
-        values.push({ field_id: field.id, value_bool: raw === true });
+        if (field.is_required || raw === true) {
+          values.push({ field_id: field.id, value_bool: raw === true });
+        }
         break;
       }
       case "number":
