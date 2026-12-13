@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!supabase", "!.claude"]
+    "includes": ["**", "!supabase", "!.claude", "!src/types/database.ts"]
   },
   "formatter": {
     "enabled": true,
