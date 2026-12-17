@@ -11,7 +11,11 @@ import { FieldInput } from "./FieldInput";
 type Props = {
   item: RecordItemWithFields;
   records: RecordWithValues[];
-  onSave: (itemId: string, values: SaveValueInput[]) => Promise<void>;
+  onSave: (
+    itemId: string,
+    fieldIds: string[],
+    values: SaveValueInput[],
+  ) => Promise<void>;
 };
 
 function draftFromValues(values: RecordValue[]): DraftValues {
@@ -63,7 +67,12 @@ export function RecordItemCard({ item, records, onSave }: Props) {
     setSaving(true);
     try {
       const values = buildSaveValues(item.record_fields, draft);
-      await onSave(item.id, values);
+      // 読み込んだ有効フィールドの構成を渡し、保存の時点の構成と違えば DB に断らせる
+      await onSave(
+        item.id,
+        item.record_fields.map((f) => f.id),
+        values,
+      );
       if (!isDaily) {
         setDraft({});
       }

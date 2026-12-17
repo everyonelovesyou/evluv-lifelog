@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import type { RecordItemWithFields } from "../../types/app";
 
 type Props = {
@@ -22,6 +23,7 @@ export function RecordItemTable({ items, onToggleActive, onMove }: Props) {
             <th>フィールド</th>
             <th>状態</th>
             <th>並び順</th>
+            <th>詳細</th>
           </tr>
         </thead>
         <tbody>
@@ -55,6 +57,9 @@ export function RecordItemTable({ items, onToggleActive, onMove }: Props) {
                 >
                   ↓
                 </button>
+              </td>
+              <td>
+                <Link to={`/items/${item.id}`}>詳細</Link>
               </td>
             </tr>
           ))}

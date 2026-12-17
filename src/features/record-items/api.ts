@@ -1,22 +1,16 @@
 import { supabase } from "../../lib/supabase/client";
+import { toError } from "../../lib/supabase/toError";
 import type {
   Frequency,
   RecordItem,
   RecordItemWithFields,
-  ValueType,
 } from "../../types/app";
-import type { Database } from "../../types/database";
-
-type RecordFieldInsert =
-  Database["public"]["Tables"]["record_fields"]["Insert"];
+import { type NewFieldValues, nextFieldSortOrder } from "./buildFieldInsert";
 
 export type NewItemInput = {
   name: string;
   itemKey: string;
   frequency: Frequency;
-  valueType: ValueType;
-  valueLabel: string;
-  withNote: boolean;
 };
 
 export async function fetchAllItemsWithFields(): Promise<
@@ -31,7 +25,7 @@ export async function fetchAllItemsWithFields(): Promise<
   return data;
 }
 
-export async function createItem(input: NewItemInput): Promise<void> {
+export async function createItem(input: NewItemInput): Promise<string> {
   const { data: userData, error: userError } = await supabase.auth.getUser();
   if (userError) throw userError;
   const user = userData.user;
@@ -54,38 +48,10 @@ export async function createItem(input: NewItemInput): Promise<void> {
       frequency: input.frequency,
       sort_order: (last?.sort_order ?? 0) + 1,
     })
-    .select()
+    .select("id")
     .single();
-  if (itemError) throw itemError;
-
-  const fields: RecordFieldInsert[] = [
-    {
-      item_id: item.id,
-      user_id: user.id,
-      field_key: "value",
-      label: input.valueLabel,
-      value_type: input.valueType,
-      is_required: input.valueType === "boolean",
-      sort_order: 1,
-    },
-  ];
-  if (input.withNote) {
-    fields.push({
-      item_id: item.id,
-      user_id: user.id,
-      field_key: "note",
-      label: "メモ",
-      value_type: "text",
-      is_required: false,
-      max_length: 100,
-      sort_order: 2,
-    });
-  }
-
-  const { error: fieldsError } = await supabase
-    .from("record_fields")
-    .insert(fields);
-  if (fieldsError) throw fieldsError;
+  if (itemError) throw toError(itemError);
+  return item.id;
 }
 
 export async function setItemActive(
@@ -115,4 +81,56 @@ export async function swapSortOrder(
     .update({ sort_order: a.sort_order })
     .eq("id", b.id);
   if (errorB) throw errorB;
+}
+
+export async function renameItem(itemId: string, name: string): Promise<void> {
+  const trimmed = name.trim();
+  if (trimmed === "") throw new Error("項目名を入力してください");
+  const { error } = await supabase
+    .from("record_items")
+    .update({ name: trimmed })
+    .eq("id", itemId);
+  if (error) throw toError(error);
+}
+
+export async function addField(
+  item: RecordItemWithFields,
+  values: NewFieldValues,
+): Promise<void> {
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (userError) throw toError(userError);
+  const user = userData.user;
+  if (!user) throw new Error("ログインしていません");
+
+  const { error } = await supabase.from("record_fields").insert({
+    ...values,
+    item_id: item.id,
+    user_id: user.id,
+    sort_order: nextFieldSortOrder(item.record_fields),
+  });
+  if (error) throw toError(error);
+}
+
+// label と unit を1回の update で変える
+export async function updateFieldDisplay(
+  fieldId: string,
+  label: string,
+  unit: string | null,
+): Promise<void> {
+  const { error } = await supabase
+    .from("record_fields")
+    .update({ label, unit })
+    .eq("id", fieldId);
+  if (error) throw toError(error);
+}
+
+export async function setFieldActive(
+  fieldId: string,
+  isActive: boolean,
+): Promise<void> {
+  const { error } = await supabase
+    .from("record_fields")
+    .update({ is_active: isActive })
+    .eq("id", fieldId);
+  if (error) throw toError(error);
 }
